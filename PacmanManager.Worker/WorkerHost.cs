@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using PacmanManager.Entities;
+using PacmanManager.Worker.Jobs;
 using Serilog;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
@@ -19,7 +20,8 @@ namespace PacmanManager.Worker;
 public static class WorkerHost
 {
     /// <summary>
-    /// Adds the Worker's logging, its database and its messaging to <paramref name="builder"/>.
+    /// Adds the Worker's logging, its database and its messaging, with the jobs' error policies, to
+    /// <paramref name="builder"/>.
     /// </summary>
     /// <remarks>
     /// <see cref="PacmanManagerDbContext"/> is enlisted in Wolverine's EF Core integration, with
@@ -59,6 +61,8 @@ public static class WorkerHost
             opts.UseRabbitMq(new Uri(rabbitMq)).AutoProvision();
             opts.Policies.UseDurableOutboxOnAllSendingEndpoints();
             opts.ListenToRabbitQueue(messaging.QueueName);
+
+            opts.AddJobErrorPolicies();
         });
 
         return builder;

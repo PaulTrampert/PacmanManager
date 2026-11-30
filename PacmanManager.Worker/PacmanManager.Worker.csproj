@@ -28,6 +28,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="..\PacmanManager.Commands\PacmanManager.Commands.csproj" />
       <ProjectReference Include="..\PacmanManager.Entities\PacmanManager.Entities.csproj" />
     </ItemGroup>
 
