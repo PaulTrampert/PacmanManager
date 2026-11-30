@@ -11,7 +11,8 @@ namespace PacmanManager.RepoHost.Controllers.v1;
 /// <remarks>
 /// This controller performs no authorization of its own beyond requiring authentication.
 /// <see cref="IJobService"/> decides which jobs the caller may see, so a job another user scheduled
-/// is reported as missing, exactly like one that does not exist.
+/// is reported as missing, exactly like one that does not exist, and decides which jobs may be
+/// deleted.
 /// </remarks>
 [ApiController]
 [Route(ControllerConstants.ControllerBaseRoute)]
@@ -62,5 +63,27 @@ public class JobsController(IJobService jobService, ILogger<JobsController> logg
 
         var job = await jobService.GetJobAsync(jobId, ct);
         return job is null ? NotFound() : Ok(job);
+    }
+
+    /// <summary>
+    /// Delete a finished job, to clear it from the caller's listing.
+    /// </summary>
+    /// <param name="jobId">The job's ID.</param>
+    /// <param name="ct">Cancellation Token</param>
+    /// <remarks>
+    /// Only a <c>Completed</c> or <c>Failed</c> job may be deleted; a <c>Pending</c> or
+    /// <c>Running</c> one is a <c>409</c>. Its affected entities go with it, but nothing they name is
+    /// touched. A job scheduled by another user is a <c>404</c>, exactly like one that does not exist.
+    /// </remarks>
+    [HttpDelete("{jobId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Delete(Guid jobId, CancellationToken ct = default)
+    {
+        logger.LogInformation("Deleting job {JobId}", jobId);
+
+        return await jobService.DeleteJobAsync(jobId, ct) ? NoContent() : NotFound();
     }
 }

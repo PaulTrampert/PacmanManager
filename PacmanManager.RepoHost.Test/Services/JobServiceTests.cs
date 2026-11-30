@@ -290,6 +290,83 @@ public class JobServiceTests
         Assert.That(result.Total, Is.EqualTo(3));
     }
 
+    [TestCase(JobState.Completed)]
+    [TestCase(JobState.Failed)]
+    public async Task DeleteJob_TheSchedulersFinalJob_IsDeletedWithItsAffectedEntities(JobState state)
+    {
+        var job = Seed(_scheduler.Id, state,
+            (JobEntityType.Repository, Guid.NewGuid()),
+            (JobEntityType.Package, Guid.NewGuid()));
+        var kept = Seed(_scheduler.Id, state, (JobEntityType.Repository, Guid.NewGuid()));
+
+        var deleted = await _service.DeleteJobAsync(job.Id);
+
+        await using var check = NewContext();
+        Assert.Multiple(() =>
+        {
+            Assert.That(deleted, Is.True);
+            Assert.That(check.Jobs.Select(j => j.Id), Is.EqualTo(new[] { kept.Id }));
+            Assert.That(check.Set<JobAffectedEntity>().Select(e => e.JobId), Is.EqualTo(new[] { kept.Id }));
+        });
+    }
+
+    [TestCase(JobState.Pending)]
+    [TestCase(JobState.Running)]
+    public async Task DeleteJob_TheSchedulersUnfinishedJob_ThrowsJobNotFinished_AndKeepsIt(JobState state)
+    {
+        var job = Seed(_scheduler.Id, state);
+
+        var thrown = await Assert.ThrowsAsync<JobNotFinishedException>(() => _service.DeleteJobAsync(job.Id));
+
+        await using var check = NewContext();
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.JobId, Is.EqualTo(job.Id));
+            Assert.That(thrown.State, Is.EqualTo(state));
+            Assert.That(check.Jobs.Any(j => j.Id == job.Id), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task DeleteJob_AnotherUsersJob_IsFalse_AndKeepsIt()
+    {
+        var job = Seed(_scheduler.Id, JobState.Completed);
+        _actors.Actor = Actor.For(_other, ActorScope.Unrestricted);
+
+        var deleted = await _service.DeleteJobAsync(job.Id);
+
+        await using var check = NewContext();
+        Assert.Multiple(() =>
+        {
+            Assert.That(deleted, Is.False);
+            Assert.That(check.Jobs.Any(j => j.Id == job.Id), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task DeleteJob_NoSuchJob_IsFalse()
+    {
+        var deleted = await _service.DeleteJobAsync(Guid.NewGuid());
+
+        Assert.That(deleted, Is.False);
+    }
+
+    [Test]
+    public async Task DeleteJob_Anonymous_ThrowsNoCurrentUser_AndKeepsTheJob()
+    {
+        var job = Seed(_scheduler.Id, JobState.Completed);
+        _actors.Actor = Actor.Anonymous;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => _service.DeleteJobAsync(job.Id), Throws.TypeOf<NoCurrentUserException>(), "an existing job");
+            Assert.That(() => _service.DeleteJobAsync(Guid.NewGuid()), Throws.TypeOf<NoCurrentUserException>(), "no such job");
+        });
+
+        await using var check = NewContext();
+        Assert.That(check.Jobs.Any(j => j.Id == job.Id), Is.True);
+    }
+
     private Job Seed(Guid? userId, JobState state, params (JobEntityType Type, Guid Id)[] affected) =>
         Seed(userId, state, null, affected);
 

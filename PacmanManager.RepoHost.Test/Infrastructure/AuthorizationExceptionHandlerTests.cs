@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
+using PacmanManager.Entities;
 using PacmanManager.RepoHost.Exceptions;
 using PacmanManager.RepoHost.Infrastructure;
 
@@ -121,6 +122,26 @@ public class AuthorizationExceptionHandlerTests
             Assert.That(_written?.ProblemDetails.Title, Is.EqualTo("The item already exists."));
             Assert.That(_written?.ProblemDetails.Detail, Is.Null);
             Assert.That(JsonSerializer.Serialize(_written?.ProblemDetails), Does.Not.Contain(message));
+        });
+    }
+
+    [Test]
+    public async Task TryHandleAsync_JobNotFinishedException_Writes409NamingTheState()
+    {
+        var httpContext = new DefaultHttpContext();
+
+        var handled = await _subject.TryHandleAsync(
+            httpContext,
+            new JobNotFinishedException(Guid.CreateVersion7(), JobState.Running),
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(handled, Is.True);
+            Assert.That(httpContext.Response.StatusCode, Is.EqualTo(StatusCodes.Status409Conflict));
+            Assert.That(_written?.ProblemDetails.Status, Is.EqualTo(StatusCodes.Status409Conflict));
+            Assert.That(_written?.ProblemDetails.Title, Is.EqualTo("The job has not finished."));
+            Assert.That(_written?.ProblemDetails.Detail, Does.Contain("Running"));
         });
     }
 
