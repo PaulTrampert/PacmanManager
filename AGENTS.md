@@ -69,6 +69,14 @@ that build the RepoHost and Migrations Docker images and start Postgres and Keyc
 A full `dotnet test` therefore needs a working Docker daemon and takes minutes. When iterating on
 non-E2E logic, filter down to the unit fixtures instead.
 
+**Note on rootless Docker:** Testcontainers finds a rootless daemon only through `DOCKER_HOST`, so
+export it before `dotnet test`: `export DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`. If
+Ryuk, Testcontainers' cleanup container, then fails to start because it cannot mount the socket,
+also set `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/run/user/$(id -u)/docker.sock`. A container a
+test starts must take its input files through a read-only bind mount (`WithBindMount`), never
+`WithResourceMapping`: copying into a container that has not started yet fails intermittently under
+rootless Docker with `device or resource busy` (see `OpenApiCompatibilityCheck`).
+
 **Note on non-Arch hosts:** `LibAlpmSharp.Test` runs anywhere libalpm is installed. The fixtures
 that need installed packages seed their own local database under a temporary root
 (`PacmanManager.TestUtils.LocalPackageDatabase`) and point `LibAlpm.Initialize(root, dbPath)` at it,

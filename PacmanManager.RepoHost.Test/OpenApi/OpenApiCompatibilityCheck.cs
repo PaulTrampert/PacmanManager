@@ -11,8 +11,18 @@ namespace PacmanManager.RepoHost.Test.OpenApi;
 /// image, and reports whether the second is still compatible with the first.
 /// </summary>
 /// <remarks>
+/// <para>
 /// What counts as breaking is exactly <c>oasdiff</c>'s <c>ERR</c> level; this class adds no rules of
 /// its own. The image runs once per comparison and exits, so nothing is left running.
+/// </para>
+/// <para>
+/// The two documents reach the container through a read-only bind mount of a temporary directory,
+/// never by copying them into the container (Testcontainers' <c>WithResourceMapping</c>). Copying
+/// into a created container that has not started yet makes the daemon mount the container's root
+/// filesystem, and under rootless Docker with the containerd overlayfs snapshotter that mount
+/// intermittently fails with <c>device or resource busy</c>, so a run that copies twice almost always
+/// fails. A bind mount needs no such mount and works under rootless and rootful Docker alike.
+/// </para>
 /// </remarks>
 public static class OpenApiCompatibilityCheck
 {
@@ -22,8 +32,9 @@ public static class OpenApiCompatibilityCheck
     /// </summary>
     public const string Image = "tufin/oasdiff:v1.33.0";
 
-    private const string BasePath = "/specs/base.json";
-    private const string RevisionPath = "/specs/revision.json";
+    private const string SpecsDirectory = "/specs";
+    private const string BaseFileName = "base.json";
+    private const string RevisionFileName = "revision.json";
 
     /// <summary>
     /// Compares <paramref name="revisionPath"/> against <paramref name="basePath"/>.
@@ -34,10 +45,25 @@ public static class OpenApiCompatibilityCheck
     /// <exception cref="InvalidOperationException"><c>oasdiff</c> failed rather than reporting a result.</exception>
     public static async Task<OpenApiCompatibilityResult> CompareAsync(string basePath, string revisionPath)
     {
+        var specs = Directory.CreateTempSubdirectory("pacmanmanager-oasdiff-");
+        try
+        {
+            File.Copy(basePath, Path.Combine(specs.FullName, BaseFileName));
+            File.Copy(revisionPath, Path.Combine(specs.FullName, RevisionFileName));
+            return await RunAsync(specs.FullName);
+        }
+        finally
+        {
+            specs.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<OpenApiCompatibilityResult> RunAsync(string specsDirectory)
+    {
         await using var container = new ContainerBuilder(new DockerImage(Image))
-            .WithResourceMapping(await File.ReadAllBytesAsync(basePath), BasePath)
-            .WithResourceMapping(await File.ReadAllBytesAsync(revisionPath), RevisionPath)
-            .WithCommand("breaking", BasePath, RevisionPath, "--fail-on", "ERR", "--color", "never")
+            .WithBindMount(specsDirectory, SpecsDirectory, AccessMode.ReadOnly)
+            .WithCommand("breaking", $"{SpecsDirectory}/{BaseFileName}", $"{SpecsDirectory}/{RevisionFileName}",
+                "--fail-on", "ERR", "--color", "never")
             .WithWaitStrategy(Wait.ForUnixContainer()
                 .AddCustomWaitStrategy(new UntilExitWaitStrategy(), s => s.WithMode(WaitStrategyMode.OneShot)))
             .WithLogger(new TestOutputLogger(nameof(OpenApiCompatibilityCheck)))
