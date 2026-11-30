@@ -20,6 +20,11 @@ public class PackagePathResolver(IOptions<PacmanConfigSettings> settings) : IPac
     /// </summary>
     private const string PackageFileSuffix = ".pkg.tar.";
 
+    /// <summary>
+    /// The name, under <see cref="PacmanConfigSettings.TmpDir"/>, of the directory uploads wait in.
+    /// </summary>
+    private const string UploadDirectoryName = "package-uploads";
+
     private static readonly Regex NamePattern = new(RegularExpressions.PackageName, RegexOptions.CultureInvariant);
     private static readonly Regex VersionPattern = new(RegularExpressions.PackageVersion, RegexOptions.CultureInvariant);
 
@@ -44,6 +49,9 @@ public class PackagePathResolver(IOptions<PacmanConfigSettings> settings) : IPac
 
         return Path.Combine(GetRepositoryDirectory(repositoryId), fileName);
     }
+
+    /// <inheritdoc/>
+    public string GetUploadDirectory() => Path.Combine(settings.Value.TmpDir, UploadDirectoryName);
 
     /// <inheritdoc/>
     public PackageCompression DetectCompression(Stream packageContent)

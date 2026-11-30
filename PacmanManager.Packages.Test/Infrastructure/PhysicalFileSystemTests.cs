@@ -203,4 +203,22 @@ public class PhysicalFileSystemTests
         // look like a very old one.
         Assert.Throws<FileNotFoundException>(() => _subject.GetLastWriteTimeUtc(Path.Combine(_root, "missing")));
     }
+
+    [Test]
+    public void EnumerateFiles_ListsTheFilesDirectlyInsideTheDirectory()
+    {
+        File.WriteAllText(Path.Combine(_root, "a.upload"), "a");
+        File.WriteAllText(Path.Combine(_root, "b.upload"), "b");
+        Directory.CreateDirectory(Path.Combine(_root, "nested"));
+        File.WriteAllText(Path.Combine(_root, "nested", "c.upload"), "c");
+
+        Assert.That(_subject.EnumerateFiles(_root),
+            Is.EquivalentTo(new[] { Path.Combine(_root, "a.upload"), Path.Combine(_root, "b.upload") }));
+    }
+
+    [Test]
+    public void EnumerateFiles_ThrowsWhenTheDirectoryDoesNotExist()
+    {
+        Assert.Throws<DirectoryNotFoundException>(() => _subject.EnumerateFiles(Path.Combine(_root, "missing")).ToList());
+    }
 }

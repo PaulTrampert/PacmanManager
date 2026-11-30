@@ -75,6 +75,23 @@ public class PackagePathResolverTests
             Is.EqualTo(Path.Combine(DataDir, "repositories", RepositoryId.ToString(), fileName)));
     }
 
+    [Test]
+    public void GetUploadDirectory_IsPackageUploadsUnderTmp()
+    {
+        Assert.That(_subject.GetUploadDirectory(),
+            Is.EqualTo(Path.Combine(DataDir, "tmp", "package-uploads")));
+    }
+
+    [Test]
+    public void GetUploadDirectory_IsNotUnderTheRepositoriesDirectory()
+    {
+        // The sweep deletes anything old enough in the upload directory, so it must never be a place a
+        // repository's files could be.
+        var settings = new PacmanConfigSettings { DataDir = DataDir };
+
+        Assert.That(_subject.GetUploadDirectory(), Does.Not.StartWith(settings.RepositoriesDir));
+    }
+
     [TestCase("../escape.pkg.tar.zst")]
     [TestCase("nested/my-tool.pkg.tar.zst")]
     [TestCase("/etc/passwd")]
