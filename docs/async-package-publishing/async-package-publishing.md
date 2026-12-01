@@ -117,9 +117,22 @@ job; it is not generic.
 * The job is **composed with** its message: there is no base message type, and the job, not the
   command, carries the user and the tracking state.
 
-A generic job-tracking handler wraps every handler that runs a job. It loads the `Job`, takes its
-typed view with `As<TMessage>()`, and passes the inner handler that view's message. The inner
-handler returns the entities it affected that the job did not already record, which may be none:
+A generic job-tracking handler wraps every handler that runs a job:
+
+* The command travels on the wire as the message itself, and the id of its job travels beside it in
+  the **`pacmanmanager-job-id` envelope header**. The header's name is declared once, as
+  `JobEnvelopeHeaders.JobId` in `PacmanManager.Commands`, which both the publisher and the Worker
+  reference; it is a constant, not behaviour, so the project stays data-only.
+* `JobTrackingHandler<TMessage>` in `PacmanManager.Worker` is an **abstract generic base**. Each
+  command gets a small closed subclass, such as
+  `PublishPackageJobHandler : JobTrackingHandler<PublishPackageCommand>`, which Wolverine discovers
+  as an ordinary handler of that command, and which supplies the work itself as the inner handler.
+* It reads the job id from the header, loads the `Job`, takes its typed view with
+  `As<TMessage>()`, and passes the inner handler that view: its message, and the user the work runs
+  as. **The job's stored message is the one run**; the copy that arrived on the wire only routes the
+  envelope to the handler.
+* The inner handler returns the entities it affected that the job did not already record, which may
+  be none:
 
 | Event | State afterwards |
 | :--- | :--- |
@@ -128,6 +141,19 @@ handler returns the entities it affected that the job did not already record, wh
 | inner handler throws `JobRejectedException` | `Failed` at once, with the rejection in `Error`. **Never retried.** |
 | inner handler throws anything else, retry remaining | `Pending` |
 | inner handler throws anything else, retries exhausted | `Failed`, with the failure in `Error` |
+
+Beyond the table:
+
+* A message whose header is missing, is not a job id, or names no job is a **rejection the job
+  cannot record**, since there is no job to record it on: the handler logs it and throws
+  `JobRejectedException`, so the message goes to the error queue without being retried.
+* A job whose `MessageType` does not name `TMessage`, so that `As<TMessage>()` throws
+  `JobMessageTypeException`, is rejected: `Failed` at once, with that exception's message in
+  `Error`.
+* A job that is already `Completed` or `Failed` when its message arrives, as a redelivery would find
+  it, is not run again and keeps its state.
+* When the inner handler throws, whatever it left unsaved in the context is discarded before the
+  job's new state is saved, so only the job's state is written.
 
 `JobRejectedException` is how an inner handler reports a **deliberate rejection**: a decision about
 the message that running it again cannot change. Any other exception is treated as a failure that a
@@ -141,11 +167,14 @@ Retries are **Wolverine's error policy**, not a loop of the handler's own:
 * The job-tracking handler tells "retry remaining" from "retries exhausted" by the envelope's attempt
   count, measured against that same declared count, so the job's state and Wolverine's behaviour
   cannot disagree.
-* `JobRejectedException` has a policy of its own that never retries. The handler has already marked
-  the job `Failed` by then.
+* `JobRejectedException` has a policy of its own that never retries: it moves the message to the
+  error queue. The handler has already marked the job `Failed` by then.
+* Once the retries are exhausted, Wolverine moves the message to the error queue too.
 
 **Why:**
 
+* [Why the job id travels in an envelope header](#why-the-job-id-travels-in-an-envelope-header)
+* [Why each command closes the generic handler with a subclass](#why-each-command-closes-the-generic-handler-with-a-subclass)
 * [Why deliberate rejections are never retried](#why-deliberate-rejections-are-never-retried)
 * [Why retries are Wolverine's error policy, with a backoff](#why-retries-are-wolverines-error-policy-with-a-backoff)
 * [Why the job is composed with its message](#why-the-job-is-composed-with-its-message)
@@ -179,8 +208,9 @@ Retries are **Wolverine's error policy**, not a loop of the handler's own:
    { "repositoryId": "…", "packageFilePath": "…" }
    ```
 
-5. Publishes the command. The job row and the published message are **committed together**: neither
-   ever exists without the other.
+5. Publishes the command, with the job's id in the `JobEnvelopeHeaders.JobId` envelope header (see
+   [Jobs](#jobs)). The job row and the published message are **committed together**: neither ever
+   exists without the other.
 6. Responds **`202 Accepted`** with the job, as [`GET /api/v1/Jobs/{id}`](#job-routes) returns it,
    and a `Location` of that route. This replaces today's `201 Created` and `200 OK` with the package.
 
@@ -202,7 +232,8 @@ the Worker use it.
 
 ### In the Worker
 
-The `PublishPackageCommand` handler, inside the job-tracking handler:
+The `PublishPackageCommand` handler, `PublishPackageJobHandler`, is the closed subclass of the
+job-tracking handler for the command, and is given the job's typed view:
 
 1. Runs as the job's user with unrestricted scope (`Actor.SystemFor(user)`), or as `Actor.System`
    when the job has no user, through a `FixedActorAccessor`. **Permissions are not checked again**:
@@ -236,6 +267,7 @@ The `PublishPackageCommand` handler, inside the job-tracking handler:
 * [Why the Worker copies the upload rather than moving it](#why-the-worker-copies-the-upload-rather-than-moving-it)
 * [Why the job and the message commit together](#why-the-job-and-the-message-commit-together)
 * [Why the contract change stays in `v1`](#why-the-contract-change-stays-in-v1)
+* [Why the job id travels in an envelope header](#why-the-job-id-travels-in-an-envelope-header)
 
 ---
 
@@ -475,7 +507,9 @@ project in the solution, and a test shows the command round-trips through JSON u
 
 ### 9. Job-tracking message handler (#368) — `PATCH`
 
-The generic handler [Jobs](#jobs) specifies, and `JobRejectedException`.
+The generic handler [Jobs](#jobs) specifies, as the abstract `JobTrackingHandler<TMessage>`, with
+`JobRejectedException` and the `JobEnvelopeHeaders.JobId` header name in `PacmanManager.Commands`.
+No command's closed subclass is part of it; its tests close it over a test command.
 
 The Wolverine error policies [Jobs](#jobs) specifies are part of it: 5 retries with a backoff for
 any other exception, and none for `JobRejectedException`.
@@ -483,7 +517,9 @@ any other exception, and none for `JobRejectedException`.
 *Acceptance:* unit tests of every transition in the table, including that a `JobRejectedException`
 with retries remaining fails the job without the inner handler running again, that the last retry
 leaves the job `Pending` and the attempt after it marks it `Failed`, and that the affected entities
-an inner handler returns are recorded on the completed job.
+an inner handler returns are recorded on the completed job; and that a message whose header is
+missing or names no job is rejected without running and without a retry. A test runs a closed
+subclass inside Wolverine, found by ordinary handler discovery, to show the policies end to end.
 
 *Depends on:* #365, #367, #424.
 
@@ -491,10 +527,13 @@ an inner handler returns are recorded on the completed job.
 
 * [Why deliberate rejections are never retried](#why-deliberate-rejections-are-never-retried)
 * [Why retries are Wolverine's error policy, with a backoff](#why-retries-are-wolverines-error-policy-with-a-backoff)
+* [Why the job id travels in an envelope header](#why-the-job-id-travels-in-an-envelope-header)
+* [Why each command closes the generic handler with a subclass](#why-each-command-closes-the-generic-handler-with-a-subclass)
 
 ### 10. `PublishPackageCommand` handler (#366) — `MINOR`
 
-The Worker side of [Publishing](#in-the-worker).
+The Worker side of [Publishing](#in-the-worker), as `PublishPackageJobHandler`, the closed subclass
+of `JobTrackingHandler<PublishPackageCommand>`.
 
 *Acceptance:* tests show that a deleted repository, a missing upload, an unreadable upload, an
 unsupported architecture and a version no longer newer each throw `JobRejectedException` without
@@ -509,6 +548,7 @@ affected entity.
 * [Why deliberate rejections are never retried](#why-deliberate-rejections-are-never-retried)
 * [Why permissions are checked only when the job is scheduled](#why-permissions-are-checked-only-when-the-job-is-scheduled)
 * [Why the Worker copies the upload rather than moving it](#why-the-worker-copies-the-upload-rather-than-moving-it)
+* [Why each command closes the generic handler with a subclass](#why-each-command-closes-the-generic-handler-with-a-subclass)
 
 ### 11. `GET /api/v1/Jobs/{id}` (#385) — `MINOR`
 
@@ -567,7 +607,8 @@ The request side of [Publishing](#on-the-request), the regenerated `openapi/v1.j
 tests that publish waiting for their job.
 
 *Constraints:* the caller's permission is checked before the body is read. The version check must
-never reject a valid version. The route stays in `v1`.
+never reject a valid version. The route stays in `v1`. The command is published with the job's id
+in the `JobEnvelopeHeaders.JobId` envelope header.
 
 *Acceptance:* E2E tests show an anonymous caller, a caller without rights and a missing repository
 get `401`, `403` and `404` with no upload written and no job created; that the three validation
@@ -582,6 +623,7 @@ completes naming the published package.
 * [Why the request still validates](#why-the-request-still-validates)
 * [Why the job and the message commit together](#why-the-job-and-the-message-commit-together)
 * [Why the contract change stays in `v1`](#why-the-contract-change-stays-in-v1)
+* [Why the job id travels in an envelope header](#why-the-job-id-travels-in-an-envelope-header)
 
 ### 16. Scheduled upload cleanup (#387) — `PATCH`
 
@@ -788,6 +830,44 @@ owner's sign-off.
 The handler reads the attempt count from the envelope and compares it with the same declared count
 that configures the policy, because a separate number in the handler could drift from Wolverine's,
 leaving a job `Pending` that will never be retried or `Failed` while a retry is still coming.
+
+### Why the job id travels in an envelope header
+
+The plan said the job-tracking handler loads the `Job`, and that RepoHost publishes the command,
+but the command carries no job id, so nothing said how the Worker learns which job a message
+belongs to. Added after the plan was settled, with the project owner's sign-off.
+
+The id travels in an envelope header, and the bare command is the message:
+
+* **A `JobId` on each command** was rejected. It would tie every command to job tracking, which
+  [Why the job is composed with its message](#why-the-job-is-composed-with-its-message) already
+  rules out, and a command could not be sent without a job.
+* **A wrapper message**, such as a `RunJob<TMessage>` carrying only the job id, was rejected. It
+  would put a generic type on the wire for Wolverine to route, which is the generic discovery
+  problem of the next entry over again, and would make the published message something other than
+  the command the plan says is published.
+
+The handler runs the job's stored message, not the wire copy, so the job remains the one record of
+what was asked for. A message whose header is missing or names no job cannot have its outcome
+recorded anywhere but the log and the error queue, and running it again cannot supply the job, so it
+is rejected rather than retried.
+
+### Why each command closes the generic handler with a subclass
+
+Wolverine discovers handlers by scanning for concrete types, and does not discover an open generic
+handler type, so the generic job-tracking handler has to be closed over each command somewhere.
+Added after the plan was settled, with the project owner's sign-off.
+
+`JobTrackingHandler<TMessage>` is abstract, and each command gets a small closed subclass that
+supplies the work and that Wolverine discovers like any other handler:
+
+* **Registering each closed generic type explicitly** in `WorkerHost`, with the work behind an
+  interface resolved from DI, was rejected. Every new command would need a line of registration
+  away from its handler, which is easy to forget and fails only when the first message arrives.
+* **Wolverine middleware** around ordinary handlers was rejected. The inner handler's contract —
+  return the entities it affected — would have to pass through Wolverine's return-value handling,
+  and the tracking would be configuration applied by a policy rather than a type the handler is
+  visibly built on.
 
 ### Why uploads go under `tmp/package-uploads`
 

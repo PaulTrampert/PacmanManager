@@ -9,8 +9,8 @@ using JobEntity = PacmanManager.Entities.Job;
 namespace PacmanManager.RepoHost.Test;
 
 /// <summary>
-/// End-to-end tests for <c>GET /api/v1/Jobs</c> and <c>GET /api/v1/Jobs/{id}</c>, against the
-/// containerized API.
+/// End-to-end tests for <c>GET /api/v1/Jobs</c>, <c>GET /api/v1/Jobs/{id}</c> and
+/// <c>DELETE /api/v1/Jobs/{id}</c>, against the containerized API.
 /// </summary>
 /// <remarks>
 /// Nothing schedules a job over HTTP yet, so each test seeds the job it reads straight into the
@@ -217,6 +217,85 @@ public class JobsControllerTests
         var response = await _anonymousClient.GetAsync(JobsRoute);
 
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+    }
+
+    [TestCase(JobState.Completed)]
+    [TestCase(JobState.Failed)]
+    public async Task Delete_TheSchedulersFinalJob_IsDeletedWithItsAffectedEntities(JobState state)
+    {
+        var job = await SeedAsync(_userId, state, state == JobState.Failed ? "nope" : null,
+            (JobEntityType.Repository, Guid.NewGuid()),
+            (JobEntityType.Package, Guid.NewGuid()));
+
+        var response = await _client.DeleteAsync($"{JobsRoute}/{job.Id}");
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NoContent), body);
+
+        var after = await _client.GetAsync($"{JobsRoute}/{job.Id}");
+        await using var db = _fixture.CreateDbContext();
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.StatusCode, Is.EqualTo(HttpStatusCode.NotFound), "the job is gone");
+            Assert.That(db.Jobs.Any(j => j.Id == job.Id), Is.False, "the job's row");
+            Assert.That(db.Set<JobAffectedEntity>().Any(e => e.JobId == job.Id), Is.False, "its affected entities");
+        });
+    }
+
+    [TestCase(JobState.Pending)]
+    [TestCase(JobState.Running)]
+    public async Task Delete_TheSchedulersUnfinishedJob_IsConflict(JobState state)
+    {
+        var job = await SeedAsync(_userId, state, null);
+
+        var response = await _client.DeleteAsync($"{JobsRoute}/{job.Id}");
+        var body = await response.Content.ReadAsStringAsync();
+
+        var after = await _client.GetAsync($"{JobsRoute}/{job.Id}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), body);
+            Assert.That(after.StatusCode, Is.EqualTo(HttpStatusCode.OK), "the job is kept");
+        });
+    }
+
+    [Test]
+    public async Task Delete_AnotherUsersJob_IsNotFound()
+    {
+        var job = await SeedAsync(_userId, JobState.Completed, null);
+
+        var response = await _otherUsersClient.DeleteAsync($"{JobsRoute}/{job.Id}");
+
+        var after = await _client.GetAsync($"{JobsRoute}/{job.Id}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(after.StatusCode, Is.EqualTo(HttpStatusCode.OK), "the job is kept");
+        });
+    }
+
+    [Test]
+    public async Task Delete_NoSuchJob_IsNotFound()
+    {
+        var response = await _client.DeleteAsync($"{JobsRoute}/{Guid.NewGuid()}");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task Delete_Anonymous_IsUnauthorized()
+    {
+        var job = await SeedAsync(_userId, JobState.Completed, null);
+
+        var existing = await _anonymousClient.DeleteAsync($"{JobsRoute}/{job.Id}");
+        var missing = await _anonymousClient.DeleteAsync($"{JobsRoute}/{Guid.NewGuid()}");
+
+        var after = await _client.GetAsync($"{JobsRoute}/{job.Id}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(existing.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized), "an existing job");
+            Assert.That(missing.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized), "no such job");
+            Assert.That(after.StatusCode, Is.EqualTo(HttpStatusCode.OK), "the job is kept");
+        });
     }
 
     private Task<JobEntity> SeedAsync(

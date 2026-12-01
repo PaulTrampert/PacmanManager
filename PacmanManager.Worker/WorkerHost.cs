@@ -9,6 +9,7 @@ using PacmanManager.Entities;
 using PacmanManager.Packages;
 using PacmanManager.Packages.Infrastructure;
 using PacmanManager.Packages.LibAlpm;
+using PacmanManager.Worker.Jobs;
 using PacmanManager.Worker.Uploads;
 using Serilog;
 using Wolverine;
@@ -25,7 +26,8 @@ namespace PacmanManager.Worker;
 public static class WorkerHost
 {
     /// <summary>
-    /// Adds the Worker's logging, its database, its messaging and its scheduled upload cleanup to
+    /// Adds the Worker's logging, its database, its messaging with the jobs' error policies, and its
+    /// scheduled upload cleanup to
     /// <paramref name="builder"/>.
     /// </summary>
     /// <remarks>
@@ -70,6 +72,8 @@ public static class WorkerHost
             opts.UseRabbitMq(new Uri(rabbitMq)).AutoProvision();
             opts.Policies.UseDurableOutboxOnAllSendingEndpoints();
             opts.ListenToRabbitQueue(messaging.QueueName);
+
+            opts.AddJobErrorPolicies();
         });
 
         builder.AddUploadCleanup();
