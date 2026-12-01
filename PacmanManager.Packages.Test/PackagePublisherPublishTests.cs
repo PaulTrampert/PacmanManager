@@ -787,6 +787,121 @@ public class PackagePublisherPublishTests
 
     #endregion
 
+    #region Validating without publishing
+
+    [Test]
+    public async Task ValidateAsync_AcceptsAPublishableUpload_WithoutPublishingIt()
+    {
+        // Arrange
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act
+        await _publisher.ValidateAsync(_repository, uploadPath);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(_dbContext.PacmanPackages.Any(), Is.False, "Nothing is stored.");
+            Assert.That(Directory.Exists(_pathResolver.GetRepositoryDirectory(_repository.Id)), Is.False,
+                "Nothing is copied into the repository.");
+            Assert.That(File.ReadAllBytes(uploadPath), Is.EqualTo(_fixtureBytes), "The upload is left as it was.");
+        });
+        VerifyNoDatabaseToolRan();
+    }
+
+    [Test]
+    public async Task ValidateAsync_RejectsAFileLibAlpmCannotRead()
+    {
+        // Arrange
+        _libAlpm
+            .Setup(a => a.LoadPackageFile(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<int>()))
+            .Throws(new AlpmException("not a package"));
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<UnreadablePackageException>(async () => await _publisher.ValidateAsync(_repository, uploadPath));
+    }
+
+    [Test]
+    public async Task ValidateAsync_RejectsAFileThatIsNotInASupportedCompressionFormat()
+    {
+        // Arrange
+        var uploadPath = GivenUpload("not a package at all"u8.ToArray());
+
+        // Act & Assert
+        await Assert.ThrowsAsync<UnsupportedPackageCompressionException>(
+            async () => await _publisher.ValidateAsync(_repository, uploadPath));
+    }
+
+    [Test]
+    public async Task ValidateAsync_RejectsAPackageBuiltForAnArchitectureTheRepositoryDoesNotServe()
+    {
+        // Arrange
+        _packageArchitecture = "aarch64";
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<PackageArchitectureMismatchException>(
+            async () => await _publisher.ValidateAsync(_repository, uploadPath));
+    }
+
+    [Test]
+    public async Task ValidateAsync_RejectsTheVersionAlreadyPublished()
+    {
+        // Arrange
+        await PublishAsync();
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<PackageNotNewerException>(async () => await _publisher.ValidateAsync(_repository, uploadPath));
+    }
+
+    [Test]
+    public async Task ValidateAsync_RejectsAVersionOlderThanAnAnyBuildItWouldSupersede()
+    {
+        // Arrange
+        var repository = GivenMultiArchitectureRepository();
+        _packageArchitecture = Architectures.Any;
+        _packageVersion = PackageFixtures.UpgradePackageVersion;
+        await PublishAsync(repository.Id);
+        _packageArchitecture = "aarch64";
+        _packageVersion = PackageFixtures.MinimalPackageVersion;
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<PackageNotNewerException>(async () => await _publisher.ValidateAsync(repository, uploadPath));
+    }
+
+    [Test]
+    public async Task ValidateAsync_AcceptsANewerVersion()
+    {
+        // Arrange
+        await PublishAsync();
+        _packageVersion = PackageFixtures.UpgradePackageVersion;
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await _publisher.ValidateAsync(_repository, uploadPath);
+    }
+
+    [Test]
+    public async Task ValidateAsync_NeverComparesWithABuildForAnotherSpecificArchitecture()
+    {
+        // foo 2.0 for aarch64 may be published beside foo 3.0 for x86_64: neither replaces the other.
+        // Arrange
+        var repository = GivenMultiArchitectureRepository();
+        _packageVersion = PackageFixtures.UpgradePackageVersion;
+        await PublishAsync(repository.Id);
+        _packageArchitecture = "aarch64";
+        _packageVersion = PackageFixtures.MinimalPackageVersion;
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await _publisher.ValidateAsync(repository, uploadPath);
+    }
+
+    #endregion
+
     #region Failure and compensation
 
     [Test]
