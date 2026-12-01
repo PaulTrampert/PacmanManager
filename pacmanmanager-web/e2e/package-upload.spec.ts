@@ -6,6 +6,7 @@ import {
   uniqueName,
   users,
 } from "./fixtures.ts";
+import { packageIdFromPublish } from "./publishing.ts";
 import { buildPackage } from "./packages.ts";
 
 /** Kestrel's default request body limit, which the web host's proxy is held to unless raised. */
@@ -46,8 +47,11 @@ test("a signed-in user publishes a package over 30 MB through the web host", asy
     },
   );
 
-  expect(published.status(), await published.text()).toBe(201);
-  expect(await published.json()).toMatchObject({
+  const packageId = await packageIdFromPublish(page, published);
+  const pkgResponse = await page.request.get(
+    `/api/pacmanmanager/v1/Packages/${packageId}`,
+  );
+  expect(await pkgResponse.json()).toMatchObject({
     name: "pacmanmanager-e2e-large",
     version: "1.0.0-1",
     repositoryId: repository.id,
