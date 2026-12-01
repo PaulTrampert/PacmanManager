@@ -91,6 +91,12 @@ public static class WorkerHost
             opts.ListenToRabbitQueue(messaging.QueueName);
 
             opts.AddJobErrorPolicies();
+
+            // The publisher's dependencies include factory registrations (libalpm's Lazy<ILibAlpm>,
+            // the CLI output handlers), which Wolverine's generated handler code cannot construct
+            // inline. Resolving the publisher itself from the container, scoped to the message, keeps
+            // those registrations as they are.
+            opts.CodeGeneration.AlwaysUseServiceLocationFor<IPackagePublisher>();
         });
 
         builder.AddUploadCleanup(database);

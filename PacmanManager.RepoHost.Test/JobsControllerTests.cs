@@ -13,8 +13,9 @@ namespace PacmanManager.RepoHost.Test;
 /// <c>DELETE /api/v1/Jobs/{id}</c>, against the containerized API.
 /// </summary>
 /// <remarks>
-/// Nothing schedules a job over HTTP yet, so each test seeds the job it reads straight into the
-/// database, for the user the fixture's default credentials sign in as. The tests share one database,
+/// Each test seeds the job it reads straight into the database, for the user the fixture's default
+/// credentials sign in as, so that it chooses the job's state rather than waiting on the Worker for
+/// it. <c>PackagePublishingTests</c> covers the jobs a publish schedules. The tests share one database,
 /// so a listing test asserts on the jobs it seeded rather than on the whole listing.
 /// </remarks>
 [TestFixture]

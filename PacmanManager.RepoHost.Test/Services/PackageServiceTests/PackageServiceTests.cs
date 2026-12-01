@@ -94,9 +94,9 @@ public class PackageServiceTests
             _actors,
             new PackageAccessPolicy(new RepositoryAccessPolicy()),
             publisher,
+            Mock.Of<IJobScheduler>(MockBehavior.Strict),
             _fileSystem.Object,
             _pathResolver.Object,
-            Options.Create(new PacmanConfigSettings { DataDir = "/tmp/pacman" }),
             new TestOutputLogger<PackageService>());
     }
 

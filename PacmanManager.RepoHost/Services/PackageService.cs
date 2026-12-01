@@ -1,15 +1,14 @@
 using PacmanManager.Authentication;
-using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
+using PacmanManager.Commands;
 using PacmanManager.Entities;
 using PacmanManager.Packages;
 using PacmanManager.Packages.Authorization;
 using PacmanManager.Packages.Infrastructure;
-using PacmanManager.Packages.LibAlpm;
 using PacmanManager.RepoHost.Exceptions;
 using PacmanManager.RepoHost.Models;
 using PTrampert.QueryObjects;
+using JobModel = PacmanManager.RepoHost.Models.Job;
 
 namespace PacmanManager.RepoHost.Services;
 
@@ -27,9 +26,11 @@ namespace PacmanManager.RepoHost.Services;
 /// by <c>PackageServiceEnforcementTests</c>.
 /// </para>
 /// <para>
-/// A change is authorized here and then handed to the <see cref="IPackagePublisher"/>, which checks
-/// no permissions of its own and performs the side effects and the commit under the repository's
-/// lock. It reads the upload through libalpm lazily, so the read paths never initialize libalpm.
+/// A change is authorized here. A delete is then handed to the <see cref="IPackagePublisher"/>, which
+/// checks no permissions of its own and performs the side effects and the commit under the
+/// repository's lock. A publish is validated by the same publisher, without the lock, and scheduled
+/// as a job through the <see cref="IJobScheduler"/> for the Worker to carry out. The publisher reads
+/// an upload through libalpm lazily, so the read paths never initialize libalpm.
 /// </para>
 /// </remarks>
 internal class PackageService(
@@ -37,19 +38,16 @@ internal class PackageService(
     IActorAccessor actorAccessor,
     PackageAccessPolicy packagePolicy,
     IPackagePublisher packagePublisher,
+    IJobScheduler jobScheduler,
     IFileSystem fileSystem,
     IPackagePathResolver pathResolver,
-    IOptions<PacmanConfigSettings> pacmanSettings,
     ILogger<PackageService> logger) : IPackageService
 {
     /// <summary>
-    /// How much of an upload is hashed and written at a time. Large enough that a hundreds of
-    /// megabytes upload is not a million round trips, small enough to stay off the large object
-    /// heap.
+    /// How much of an upload is written at a time. Large enough that a hundreds of megabytes upload
+    /// is not a million round trips, small enough to stay off the large object heap.
     /// </summary>
     private const int UploadBufferSize = 64 * 1024;
-
-    private readonly PacmanConfigSettings _pacmanConfig = pacmanSettings.Value;
 
     /// <summary>
     /// The repositories whose packages the current actor is allowed to see. The only definition of
@@ -193,7 +191,7 @@ internal class PackageService(
         return new PackageContent(fileSystem.OpenRead(path), package.FileName);
     }
 
-    public async Task<PublishPackageResult?> PublishPackageAsync(
+    public async Task<JobModel?> PublishPackageAsync(
         Guid repositoryId,
         Stream packageContent,
         CancellationToken cancellationToken = default)
@@ -201,7 +199,7 @@ internal class PackageService(
         ArgumentNullException.ThrowIfNull(packageContent);
 
         // Step 1: authorize before a single byte of the body is read, so an unauthorized caller is
-        // turned away without uploading megabytes first.
+        // turned away without uploading megabytes first, and leaves no upload and no job behind.
         var repository = await LoadRepositoryForChangeAsync(repositoryId, packagePolicy.CheckPublish, cancellationToken);
         if (repository is null)
         {
@@ -211,22 +209,40 @@ internal class PackageService(
         var actor = await actorAccessor.GetActorAsync(cancellationToken);
         var publisher = actor.User ?? throw new NoCurrentUserException();
 
-        // Step 2: stream the body to a temporary file, hashing as it goes. One pass over the bytes
-        // produces both checksums and the compressed size, and nothing is held in memory.
-        fileSystem.CreateDirectory(_pacmanConfig.TmpDir);
-        var uploadPath = Path.Combine(_pacmanConfig.TmpDir, $"{Guid.CreateVersion7()}.upload");
+        // Step 2: stream the body into the upload directory, which the Worker reads it from. Nothing
+        // is held in memory.
+        var uploadDirectory = pathResolver.GetUploadDirectory();
+        fileSystem.CreateDirectory(uploadDirectory);
+        var uploadPath = Path.Combine(uploadDirectory, $"{Guid.CreateVersion7()}.upload");
         try
         {
-            var upload = await WriteAndHashAsync(packageContent, uploadPath, cancellationToken);
-            var published = await packagePublisher.PublishAsync(repository, publisher, upload, cancellationToken);
-            return new PublishPackageResult(Package.FromPacmanPackage(published.Package), published.Created);
+            await WriteUploadAsync(packageContent, uploadPath, cancellationToken);
+
+            // Step 3: reject what the Worker would, before anything is scheduled. Without the
+            // repository's lock this may let a version through that the Worker then rejects, but it
+            // never rejects one that is valid now.
+            await packagePublisher.ValidateAsync(repository, uploadPath, cancellationToken);
         }
-        finally
+        catch
         {
-            // Nothing left in the temporary directory, whether the publish succeeded (the file was
-            // copied into the repository), failed, or the upload itself was cut short.
-            DiscardTemporaryUpload(uploadPath);
+            // Nothing will ever publish an upload that was cut short or refused.
+            DiscardUpload(uploadPath);
+            throw;
         }
+
+        // Steps 4 and 5: the job and the command commit together. A failure here leaves the upload
+        // in place rather than guessing whether the commit happened: if it did, the Worker needs the
+        // file, and if it did not, no live job names it and the Worker's upload cleanup removes it.
+        var job = await jobScheduler.ScheduleAsync(
+            new PublishPackageCommand { RepositoryId = repository.Id, PackageFilePath = uploadPath },
+            publisher.Id,
+            [new AffectedEntity { Type = JobEntityType.Repository, Id = repository.Id }],
+            cancellationToken);
+
+        logger.LogInformation("Scheduled job {JobId} to publish {UploadPath} to repository {RepositoryId}",
+            job.Id, uploadPath, repository.Id);
+
+        return JobModel.FromJob(job);
     }
 
     /// <summary>
@@ -266,50 +282,19 @@ internal class PackageService(
     }
 
     /// <summary>
-    /// Copies <paramref name="source"/> to <paramref name="destinationPath"/>, computing both
-    /// checksums and the byte count from the same pass.
+    /// Copies <paramref name="source"/> to <paramref name="destinationPath"/>.
     /// </summary>
-    /// <remarks>
-    /// <see cref="PackageUpload"/> says why the checksums are computed rather than read back from
-    /// libalpm.
-    /// </remarks>
-    private async Task<PackageUpload> WriteAndHashAsync(
-        Stream source,
-        string destinationPath,
-        CancellationToken cancellationToken)
+    private async Task WriteUploadAsync(Stream source, string destinationPath, CancellationToken cancellationToken)
     {
-        using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-
-        var buffer = new byte[UploadBufferSize];
-        long byteCount = 0;
-
-        await using (var destination = fileSystem.OpenWrite(destinationPath))
-        {
-            int read;
-            while ((read = await source.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
-            {
-                sha256.AppendData(buffer, 0, read);
-                md5.AppendData(buffer, 0, read);
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                byteCount += read;
-            }
-
-            await destination.FlushAsync(cancellationToken);
-        }
-
-        return new PackageUpload(
-            destinationPath,
-            Convert.ToHexStringLower(sha256.GetHashAndReset()),
-            Convert.ToHexStringLower(md5.GetHashAndReset()),
-            byteCount);
+        await using var destination = fileSystem.OpenWrite(destinationPath);
+        await source.CopyToAsync(destination, UploadBufferSize, cancellationToken);
+        await destination.FlushAsync(cancellationToken);
     }
 
     /// <summary>
-    /// Removes the temporary upload if it is still there. A successful publish moved it away, so
-    /// most of the time this finds nothing.
+    /// Removes an upload that will never be published, if it is there.
     /// </summary>
-    private void DiscardTemporaryUpload(string uploadPath) => DeleteQuietly(uploadPath, "temporary upload");
+    private void DiscardUpload(string uploadPath) => DeleteQuietly(uploadPath, "refused upload");
 
     /// <summary>
     /// Deletes a file that nothing points at any more. A file left behind is inert, so failing to

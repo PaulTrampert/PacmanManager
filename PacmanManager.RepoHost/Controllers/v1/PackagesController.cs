@@ -252,11 +252,14 @@ public class PackagesController(
 
     /// <summary>
     /// Publish a package file into a repository, creating it or replacing the version already
-    /// there.
+    /// there. The upload is validated now and published by a job afterwards.
     /// </summary>
     /// <param name="repositoryId">The repository to publish into.</param>
     /// <param name="ct">Cancellation Token</param>
-    /// <returns>The stored package: <c>201</c> when it is new, <c>200</c> when it replaced one.</returns>
+    /// <returns>
+    /// <c>202</c> with the job that publishes the package, as <c>GET /api/v1/Jobs/{id}</c> shows it,
+    /// and a <c>Location</c> of that route.
+    /// </returns>
     /// <remarks>
     /// <para>
     /// The request body is the raw package file, as <c>application/octet-stream</c>. There is
@@ -265,14 +268,22 @@ public class PackagesController(
     /// trusting, and a raw body is markedly simpler to stream without buffering.
     /// </para>
     /// <para>
+    /// The caller's permission is checked before the body is read. The upload is then refused with a
+    /// <c>400</c> if it is not a package the repository can accept, or a <c>409</c> if a build it
+    /// would supersede is already at that version or newer, before any job exists. Otherwise the
+    /// job is <c>Pending</c> and names the repository; poll its <c>Location</c> until it is
+    /// <c>Completed</c>, when it also names the published package, or <c>Failed</c>, when its
+    /// <c>error</c> says why. The version check here can be overtaken by another publish, in which
+    /// case the job fails.
+    /// </para>
+    /// <para>
     /// Package files run to hundreds of megabytes, so the request's own body limit is raised from
     /// Kestrel's 30 MB default to the configured ceiling before the body is touched. Over that, the
     /// upload is a <c>413</c>.
     /// </para>
     /// </remarks>
     [HttpPost(ControllerConstants.RepositoryScopedPackagesRoute)]
-    [ProducesResponseType(typeof(Package), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(Package), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(Job), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -280,7 +291,7 @@ public class PackagesController(
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
     [Authorize]
-    public async Task<ActionResult<Package>> Publish(Guid repositoryId, CancellationToken ct = default)
+    public async Task<ActionResult<Job>> Publish(Guid repositoryId, CancellationToken ct = default)
     {
         var maxUploadBytes = publishingConfig.Value.MaxUploadBytes;
 
@@ -309,21 +320,13 @@ public class PackagesController(
 
         logger.LogInformation("Publishing a package to repository {RepositoryId}", repositoryId);
 
-        var result = await packageService.PublishPackageAsync(repositoryId, Request.Body, ct);
-        if (result is null)
+        var job = await packageService.PublishPackageAsync(repositoryId, Request.Body, ct);
+        if (job is null)
         {
             return NotFound();
         }
 
-        if (!result.Created)
-        {
-            return Ok(result.Package);
-        }
-
-        // Built from the request path rather than from a route name, so it stays correct for
-        // whichever API version the caller asked for and does not depend on the read routes.
-        var location = $"{Request.Path.Value?.TrimEnd('/')}/{Uri.EscapeDataString(result.Package.Name)}";
-        return Created(location, result.Package);
+        return AcceptedAtAction(nameof(JobsController.GetById), "Jobs", new { jobId = job.Id }, job);
     }
 
     /// <summary>

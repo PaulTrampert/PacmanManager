@@ -98,9 +98,9 @@ public class PackageServiceDeleteTests
             _actors,
             new PackageAccessPolicy(new RepositoryAccessPolicy()),
             publisher,
+            Mock.Of<IJobScheduler>(MockBehavior.Strict),
             new PhysicalFileSystem(),
             _pathResolver,
-            settings,
             new TestOutputLogger<PackageService>());
     }
 

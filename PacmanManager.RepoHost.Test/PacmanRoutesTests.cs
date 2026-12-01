@@ -465,11 +465,7 @@ public class PacmanRoutesTests
             $"Arranging '{name}' failed: {await created.Content.ReadAsStringAsync()}");
         var repository = (await created.Content.ReadFromJsonAsync<Repository>())!;
 
-        var body = new ByteArrayContent(_packageBytes);
-        body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        var published = await _ownerClient.PostAsync($"/api/v1/repositories/{repository.Id}/packages", body);
-        Assert.That(published.IsSuccessStatusCode, Is.True,
-            $"Publishing to '{name}' failed: {await published.Content.ReadAsStringAsync()}");
+        await PackagePublishing.PublishPackageAsync(_ownerClient, repository.Id, _packageBytes);
 
         return repository;
     }

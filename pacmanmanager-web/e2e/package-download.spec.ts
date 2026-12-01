@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { packageIdFromPublish } from "./publishing.ts";
 import {
   antiforgeryHeaders,
   expect,
@@ -42,8 +43,7 @@ test("a package downloaded through the web host is the uploaded file, saved unde
       data: upload,
     },
   );
-  expect(published.status()).toBe(201);
-  const pkg = (await published.json()) as { id: string };
+  const packageId = await packageIdFromPublish(page, published);
 
   // A real browser download, so the filename is the one Chromium takes from Content-Disposition.
   const downloading = page.waitForEvent("download");
@@ -53,7 +53,7 @@ test("a package downloaded through the web host is the uploaded file, saved unde
     document.body.append(link);
     link.click();
     link.remove();
-  }, `${api}/Packages/${pkg.id}/content`);
+  }, `${api}/Packages/${packageId}/content`);
   const download = await downloading;
 
   expect(download.suggestedFilename()).toBe(packageFileName);

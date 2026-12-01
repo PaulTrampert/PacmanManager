@@ -91,6 +91,95 @@ public class PackagePublisher(
         }
     }
 
+    /// <inheritdoc />
+    public async Task ValidateAsync(
+        PacmanRepository repository,
+        string uploadPath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentNullException.ThrowIfNull(uploadPath);
+
+        // No lock: this answers whether the upload would be accepted now, and the Worker asks again
+        // under the lock. Nothing is staged, so the builds compared against are not tracked either.
+        var checkedUpload = await CheckUploadAsync(repository, uploadPath, track: false, cancellationToken);
+        checkedUpload.Package.Dispose();
+    }
+
+    /// <summary>
+    /// What checking an upload against a repository found: the package libalpm read, the name it is
+    /// stored under, and the stored builds it supersedes.
+    /// </summary>
+    /// <param name="Package">The package libalpm read, which the caller disposes.</param>
+    /// <param name="FileName">The basename the package is stored under.</param>
+    /// <param name="Replaced">The stored builds of the same name the package supersedes.</param>
+    private sealed record CheckedUpload(IPackage Package, string FileName, List<PacmanPackage> Replaced);
+
+    /// <summary>
+    /// Reads the upload at <paramref name="uploadPath"/> and checks it may be published into
+    /// <paramref name="repository"/>: that libalpm can read it, that its metadata and compression can
+    /// name a file, that the repository serves its architecture, and that it is newer than every
+    /// stored build it would supersede. Publishing and <see cref="ValidateAsync"/> both check through
+    /// here, so the request and the Worker apply the same rules.
+    /// </summary>
+    /// <param name="repository">The repository the upload is for.</param>
+    /// <param name="uploadPath">The upload.</param>
+    /// <param name="track">Whether the superseded builds are loaded tracked, for a publish to change.</param>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>What the check found. The caller disposes its package.</returns>
+    private async Task<CheckedUpload> CheckUploadAsync(
+        PacmanRepository repository,
+        string uploadPath,
+        bool track,
+        CancellationToken cancellationToken)
+    {
+        // Everything stored about the package comes out of the file itself, so a file libalpm cannot
+        // open is a rejected upload rather than a server error.
+        var loaded = packageReader.Read(uploadPath);
+        try
+        {
+            var name = loaded.Name;
+            var version = loaded.Version;
+            var architecture = loaded.GetArchitecture();
+
+            // Validate what libalpm reported. DeriveFileName matches the name, version and
+            // architecture against the shapes pacman defines before it formats any of them into a
+            // path, and sniffs the compression from the bytes rather than trusting a client supplied
+            // name.
+            RequireServableArchitecture(repository, architecture);
+
+            string fileName;
+            await using (var stored = fileSystem.OpenRead(uploadPath))
+            {
+                fileName = pathResolver.DeriveFileName(name, version, architecture, stored);
+            }
+
+            // Every build of the name is loaded, not just the one for this architecture, because an
+            // any build and an architecture specific build would be listed in the same database:
+            // whichever is published replaces the other.
+            var query = dbContext.PacmanPackages
+                .Where(p => p.RepositoryId == repository.Id && p.Name == name);
+            var sameName = await (track ? query : query.AsNoTracking()).ToListAsync(cancellationToken);
+
+            var replaced = sameName.Where(p => Replaces(architecture, p.Architecture)).ToList();
+
+            // Each replaced build has to be older than what is being pushed, since a published
+            // version's bytes are ones a client may already hold. A build it does not replace, for
+            // another specific architecture, is never compared.
+            foreach (var previous in replaced)
+            {
+                RequireForwardProgress(previous, version);
+            }
+
+            return new CheckedUpload(loaded, fileName, replaced);
+        }
+        catch
+        {
+            loaded.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Publishes <paramref name="upload"/> into <paramref name="repository"/>, whose lock the caller
     /// already holds.
@@ -103,44 +192,18 @@ public class PackagePublisher(
     {
         var uploadPath = upload.Path;
 
-        // Steps 1 and 2, authorizing the change and receiving the upload, are the caller's.
-        // Step 3: everything stored about the package comes out of the file itself, so a file
-        // libalpm cannot open is a rejected upload rather than a server error.
-        using var loaded = packageReader.Read(uploadPath);
+        // Steps 1 and 2, authorizing the change and receiving the upload, are the caller's. Steps 3
+        // and 4, reading and validating it, are the same checks ValidateAsync makes, here made under
+        // the lock. The upsert key is (repositoryId, name, architecture), which is the unique index,
+        // so at most one replaced row shares the new build's architecture. The caller has already
+        // authorized the change, so every package in the repository is one it may replace.
+        var (loaded, fileName, replaced) = await CheckUploadAsync(repository, uploadPath, track: true, cancellationToken);
+        using var _ = loaded;
         var name = loaded.Name;
         var version = loaded.Version;
         var architecture = loaded.GetArchitecture();
 
-        // Step 4: validate what libalpm reported. DeriveFileName matches the name, version and
-        // architecture against the shapes pacman defines before it formats any of them into a path,
-        // and sniffs the compression from the bytes rather than trusting a client supplied name.
-        RequireServableArchitecture(repository, architecture);
-
-        string fileName;
-        await using (var stored = fileSystem.OpenRead(uploadPath))
-        {
-            fileName = pathResolver.DeriveFileName(name, version, architecture, stored);
-        }
-
-        // Step 5: stage the row. The upsert key is (repositoryId, name, architecture), which is the
-        // unique index, so at most one row shares the new build's architecture. Every build of the
-        // name is loaded, not just that one, because an any build and an architecture specific
-        // build would be listed in the same database: whichever is published replaces the other.
-        // The caller has already authorized the change, so every package in the repository is one
-        // it may replace.
-        var sameName = await dbContext.PacmanPackages
-            .Where(p => p.RepositoryId == repository.Id && p.Name == name)
-            .ToListAsync(cancellationToken);
-
-        var replaced = sameName.Where(p => Replaces(architecture, p.Architecture)).ToList();
-
-        // Each replaced build has to be older than what is being pushed, since a published
-        // version's bytes are ones a client may already hold.
-        foreach (var previous in replaced)
-        {
-            RequireForwardProgress(previous, version);
-        }
-
+        // Step 5: stage the row.
         var existing = replaced.SingleOrDefault(p => string.Equals(p.Architecture, architecture, StringComparison.Ordinal));
         var now = DateTimeOffset.UtcNow;
         var created = existing is null;
