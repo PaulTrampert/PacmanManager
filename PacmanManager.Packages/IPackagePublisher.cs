@@ -34,8 +34,8 @@ public interface IPackagePublisher
     /// </param>
     /// <param name="publisher">The user recorded as the package's publisher.</param>
     /// <param name="upload">
-    /// The received file. A publish that commits moves it into the repository tree; one that fails
-    /// leaves the caller to discard it.
+    /// The received file. It is copied into the repository tree, never moved, so it is still in place
+    /// afterwards whether the publish committed or failed, and discarding it is the caller's.
     /// </param>
     /// <param name="cancellationToken">Cancels the publish. A cancelled publish still undoes what it did.</param>
     /// <returns>The package as committed, and whether it is new to the repository.</returns>
@@ -49,6 +49,41 @@ public interface IPackagePublisher
         PacmanRepository repository,
         User publisher,
         PackageUpload upload,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Publishes the file at <paramref name="uploadPath"/> into the repository
+    /// <paramref name="repositoryId"/> names, as <see cref="PublishAsync(PacmanRepository,User,PackageUpload,CancellationToken)"/>
+    /// does, for a caller that holds only ids: work scheduled earlier, which runs after either may
+    /// have gone.
+    /// </summary>
+    /// <remarks>
+    /// The repository is loaded, and the upload measured, under the repository's lock, so that every
+    /// check the publish makes is made under it.
+    /// </remarks>
+    /// <param name="repositoryId">The repository to publish into.</param>
+    /// <param name="publisher">
+    /// The user recorded as the package's publisher, tracked by the same
+    /// <see cref="PacmanManagerDbContext"/> this publisher commits with.
+    /// </param>
+    /// <param name="uploadPath">
+    /// The received file. It is copied, never moved, so it is still in place afterwards, and
+    /// discarding it is the caller's.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the publish. A cancelled publish still undoes what it did.</param>
+    /// <returns>The package as committed, and whether it is new to the repository.</returns>
+    /// <exception cref="RepositoryNotFoundException">The repository does not exist.</exception>
+    /// <exception cref="PackageUploadNotFoundException">There is no file at <paramref name="uploadPath"/>.</exception>
+    /// <exception cref="UnreadablePackageException">libalpm could not read the file as a package.</exception>
+    /// <exception cref="PackageArchitectureMismatchException">The repository does not serve the package's architecture.</exception>
+    /// <exception cref="UnsupportedPackageCompressionException">The file is not in an allowed compression format.</exception>
+    /// <exception cref="InvalidPackageMetadataException">The package's metadata could not name a file.</exception>
+    /// <exception cref="PackageNotNewerException">A build it would supersede is the same version or newer.</exception>
+    /// <exception cref="CliToolFailedException"><c>repo-add</c> or <c>repo-remove</c> failed, and nothing was published.</exception>
+    Task<PublishedPackage> PublishAsync(
+        Guid repositoryId,
+        User publisher,
+        string uploadPath,
         CancellationToken cancellationToken = default);
 
     /// <summary>

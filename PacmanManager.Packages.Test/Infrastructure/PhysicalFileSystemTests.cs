@@ -102,6 +102,47 @@ public class PhysicalFileSystemTests
     }
 
     [Test]
+    public void Copy_DuplicatesTheFile_LeavingTheOriginal()
+    {
+        var source = Path.Combine(_root, "upload.tmp");
+        var destination = Path.Combine(_root, "package.pkg.tar.zst");
+        File.WriteAllText(source, "contents");
+
+        _subject.Copy(source, destination);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(File.ReadAllText(source), Is.EqualTo("contents"));
+            Assert.That(File.ReadAllText(destination), Is.EqualTo("contents"));
+        });
+    }
+
+    [Test]
+    public void Copy_WithoutOverwrite_RefusesToReplaceAnExistingFile()
+    {
+        var source = Path.Combine(_root, "upload.tmp");
+        var destination = Path.Combine(_root, "package.pkg.tar.zst");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "existing");
+
+        Assert.Throws<IOException>(() => _subject.Copy(source, destination));
+        Assert.That(File.ReadAllText(destination), Is.EqualTo("existing"));
+    }
+
+    [Test]
+    public void Copy_WithOverwrite_ReplacesAnExistingFile()
+    {
+        var source = Path.Combine(_root, "upload.tmp");
+        var destination = Path.Combine(_root, "package.pkg.tar.zst");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(destination, "existing");
+
+        _subject.Copy(source, destination, overwrite: true);
+
+        Assert.That(File.ReadAllText(destination), Is.EqualTo("new"));
+    }
+
+    [Test]
     public void CreateDirectory_CreatesMissingParents()
     {
         var path = Path.Combine(_root, "repositories", Guid.CreateVersion7().ToString());

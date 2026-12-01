@@ -224,7 +224,7 @@ internal class PackageService(
         finally
         {
             // Nothing left in the temporary directory, whether the publish succeeded (the file was
-            // moved out from under this path), failed, or the upload itself was cut short.
+            // copied into the repository), failed, or the upload itself was cut short.
             DiscardTemporaryUpload(uploadPath);
         }
     }

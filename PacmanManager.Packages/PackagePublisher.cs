@@ -20,7 +20,7 @@ namespace PacmanManager.Packages;
 /// </remarks>
 /// <param name="dbContext">The context the rows are staged and committed in.</param>
 /// <param name="cliRunner">Runs <c>repo-add</c> and <c>repo-remove</c>.</param>
-/// <param name="fileSystem">Where package files are moved and deleted.</param>
+/// <param name="fileSystem">Where package files are copied and deleted.</param>
 /// <param name="pathResolver">Where a repository's files and databases live, and what a package file is named.</param>
 /// <param name="databaseLock">Serializes changes to one repository's databases.</param>
 /// <param name="packageReader">Reads an upload's metadata through libalpm.</param>
@@ -45,6 +45,62 @@ public class PackagePublisher(
         ArgumentNullException.ThrowIfNull(publisher);
         ArgumentNullException.ThrowIfNull(upload);
 
+        // Everything from here rewrites the repository's database, so it is serialized per
+        // repository and the lock is held across the checks, the side effects *and* the commit.
+        // Publish and delete share this lock: repo-remove mutates the same file repo-add is writing.
+        using var _ = await databaseLock.AcquireAsync(repository.Id, cancellationToken);
+
+        return await PublishLockedAsync(repository, publisher, upload, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<PublishedPackage> PublishAsync(
+        Guid repositoryId,
+        User publisher,
+        string uploadPath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(publisher);
+        ArgumentNullException.ThrowIfNull(uploadPath);
+
+        using var _ = await databaseLock.AcquireAsync(repositoryId, cancellationToken);
+
+        var repository = await dbContext.PacmanRepositories
+                             .SingleOrDefaultAsync(r => r.Id == repositoryId, cancellationToken)
+                         ?? throw new RepositoryNotFoundException(repositoryId);
+
+        var upload = await MeasureUploadAsync(uploadPath, cancellationToken);
+
+        return await PublishLockedAsync(repository, publisher, upload, cancellationToken);
+    }
+
+    /// <summary>
+    /// Measures the upload at <paramref name="uploadPath"/>, as a host receiving it would have.
+    /// </summary>
+    /// <exception cref="PackageUploadNotFoundException">There is no file at <paramref name="uploadPath"/>.</exception>
+    private async Task<PackageUpload> MeasureUploadAsync(string uploadPath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var content = fileSystem.OpenRead(uploadPath);
+            return await PackageUpload.MeasureAsync(uploadPath, content, cancellationToken);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new PackageUploadNotFoundException(uploadPath, e);
+        }
+    }
+
+    /// <summary>
+    /// Publishes <paramref name="upload"/> into <paramref name="repository"/>, whose lock the caller
+    /// already holds.
+    /// </summary>
+    private async Task<PublishedPackage> PublishLockedAsync(
+        PacmanRepository repository,
+        User publisher,
+        PackageUpload upload,
+        CancellationToken cancellationToken)
+    {
         var uploadPath = upload.Path;
 
         // Steps 1 and 2, authorizing the change and receiving the upload, are the caller's.
@@ -65,11 +121,6 @@ public class PackagePublisher(
         {
             fileName = pathResolver.DeriveFileName(name, version, architecture, stored);
         }
-
-        // Everything from here rewrites the repository's database, so it is serialized per
-        // repository and the lock is held across the side effects *and* the commit. Publish and
-        // delete share this lock: repo-remove mutates the same file repo-add is writing.
-        using var _ = await databaseLock.AcquireAsync(repository.Id, cancellationToken);
 
         // Step 5: stage the row. The upsert key is (repositoryId, name, architecture), which is the
         // unique index, so at most one row shares the new build's architecture. Every build of the
@@ -171,7 +222,7 @@ public class PackagePublisher(
         string.Equals(offered, published, StringComparison.Ordinal) || IsAny(offered) || IsAny(published);
 
     /// <summary>
-    /// Step 6: move the file into place, run <c>repo-add</c> once for each database the package
+    /// Step 6: copy the file into place, run <c>repo-add</c> once for each database the package
     /// belongs in, take whatever it replaces out of the databases the new build is not listed in,
     /// then commit — side effects first, commit last, so that a failed tool costs nothing more than
     /// a discarded change tracker.
@@ -219,7 +270,9 @@ public class PackagePublisher(
         try
         {
             fileSystem.CreateDirectory(pathResolver.GetRepositoryDirectory(repository.Id));
-            fileSystem.Move(uploadPath, destination, overwrite: true);
+            // Copied rather than moved, so that the upload is untouched by a publish that fails:
+            // work that is retried starts again from the same file.
+            fileSystem.Copy(uploadPath, destination, overwrite: true);
 
             foreach (var architecture in targets)
             {
@@ -288,7 +341,7 @@ public class PackagePublisher(
     /// <param name="package">The build that failed to publish.</param>
     /// <param name="added">The databases <c>repo-add</c> put the new build into.</param>
     /// <param name="removed">The databases a replaced build was taken out of.</param>
-    /// <param name="destination">Where the new build's file was moved.</param>
+    /// <param name="destination">Where the new build's file was copied.</param>
     /// <param name="superseded">The builds the publish would have replaced.</param>
     private async Task CompensatePublishAsync(
         PacmanRepository repository,
@@ -305,7 +358,7 @@ public class PackagePublisher(
                 CancellationToken.None);
         }
 
-        // Nothing references the file that was just moved into place: no row was committed, and
+        // Nothing references the file that was just copied into place: no row was committed, and
         // every entry that named it has just been removed.
         DeleteQuietly(destination, "package file from a rolled back publish");
 
