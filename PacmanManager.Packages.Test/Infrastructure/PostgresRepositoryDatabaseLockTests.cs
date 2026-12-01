@@ -2,9 +2,9 @@ using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Images;
 using Npgsql;
-using PacmanManager.RepoHost.Infrastructure;
+using PacmanManager.Packages.Infrastructure;
 
-namespace PacmanManager.RepoHost.Test.Infrastructure;
+namespace PacmanManager.Packages.Test.Infrastructure;
 
 /// <summary>
 /// Tests for <see cref="PostgresRepositoryDatabaseLock"/> against a real Postgres.

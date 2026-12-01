@@ -1,8 +1,7 @@
 using System.Buffers.Binary;
 using Npgsql;
-using PacmanManager.Packages.Infrastructure;
 
-namespace PacmanManager.RepoHost.Infrastructure;
+namespace PacmanManager.Packages.Infrastructure;
 
 /// <summary>
 /// The <see cref="IRepositoryDatabaseLock"/> every process shares: a session-level Postgres advisory
@@ -26,7 +25,7 @@ namespace PacmanManager.RepoHost.Infrastructure;
 /// Registered as a singleton, since it owns the data source its connections come from.
 /// </para>
 /// </remarks>
-internal sealed class PostgresRepositoryDatabaseLock : IRepositoryDatabaseLock, IAsyncDisposable, IDisposable
+public sealed class PostgresRepositoryDatabaseLock : IRepositoryDatabaseLock, IAsyncDisposable, IDisposable
 {
     /// <summary>
     /// The first key of every repository database lock, naming its purpose. Declared here and
