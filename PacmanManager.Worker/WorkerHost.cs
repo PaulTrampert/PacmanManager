@@ -3,7 +3,11 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using PacmanManager.CliTools;
 using PacmanManager.Entities;
+using PacmanManager.Packages;
+using PacmanManager.Packages.Infrastructure;
+using PacmanManager.Packages.LibAlpm;
 using PacmanManager.Worker.Jobs;
 using Serilog;
 using Wolverine;
@@ -20,8 +24,14 @@ namespace PacmanManager.Worker;
 public static class WorkerHost
 {
     /// <summary>
-    /// Adds the Worker's logging, its database and its messaging, with the jobs' error policies, to
-    /// <paramref name="builder"/>.
+    /// The configuration key naming the data directory, which the Worker shares with RepoHost. Read
+    /// from the <c>DATA_DIR</c> environment variable in a running process.
+    /// </summary>
+    public const string DataDirKey = "DATA_DIR";
+
+    /// <summary>
+    /// Adds the Worker's logging, its database, publishing packages and its messaging, with the jobs'
+    /// error policies, to <paramref name="builder"/>.
     /// </summary>
     /// <remarks>
     /// <see cref="PacmanManagerDbContext"/> is enlisted in Wolverine's EF Core integration, with
@@ -47,6 +57,16 @@ public static class WorkerHost
 
         builder.Services.AddDbContextWithWolverineIntegration<PacmanManagerDbContext>(
             opts => opts.UseNpgsql(database), DatabaseConfig.WolverineSchema);
+
+        // Publishing packages, with the same services RepoHost uses, against the DATA_DIR the two share.
+        var dataDir = builder.Configuration[DataDirKey] ?? EnvironmentVariables.DataDir;
+        builder.Services.Configure<PacmanConfigSettings>(options => options.DataDir = dataDir);
+        builder.Services.AddCliToolRunner().AddCliOutputLogger();
+        builder.Services.AddPacmanPackages();
+        builder.Services.AddHostedService<PacmanDirectoriesInitializer>();
+
+        // Every change to a repository's database takes the lock RepoHost takes, across processes.
+        builder.Services.AddSingleton<IRepositoryDatabaseLock>(_ => new PostgresRepositoryDatabaseLock(database));
 
         builder.UseWolverine(opts =>
         {
