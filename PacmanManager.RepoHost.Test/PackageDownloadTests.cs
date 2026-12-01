@@ -247,14 +247,7 @@ public class PackageDownloadTests
 
         var repository = (await created.Content.ReadFromJsonAsync<Repository>())!;
 
-        var body = new ByteArrayContent(_packageBytes);
-        body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        var published = await _client.PostAsync($"/api/v1/repositories/{repository.Id}/packages", body);
-
-        Assert.That(published.IsSuccessStatusCode, Is.True,
-            $"Publishing to '{repositoryName}' failed: {await published.Content.ReadAsStringAsync()}");
-
-        return (await published.Content.ReadFromJsonAsync<Package>())!;
+        return await PackagePublishing.PublishPackageAsync(_client, repository.Id, _packageBytes);
     }
 
     #endregion

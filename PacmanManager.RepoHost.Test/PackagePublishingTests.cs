@@ -2,8 +2,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
+using PacmanManager.Entities;
 using PacmanManager.RepoHost.Models;
 using PacmanManager.TestUtils;
+using static PacmanManager.RepoHost.Test.PackagePublishing;
+using Job = PacmanManager.RepoHost.Models.Job;
 
 namespace PacmanManager.RepoHost.Test;
 
@@ -12,6 +16,10 @@ namespace PacmanManager.RepoHost.Test;
 /// container, so the package is uploaded over real HTTP, read by real libalpm, added by the real
 /// <c>repo-add</c> and removed by the real <c>repo-remove</c>.
 /// </summary>
+/// <remarks>
+/// A publish is validated on the request and carried out by the Worker, so a test that checks what
+/// a publish did waits for its job to finish first.
+/// </remarks>
 [TestFixture]
 public class PackagePublishingTests
 {
@@ -51,20 +59,72 @@ public class PackagePublishingTests
     #region Publishing
 
     [Test]
-    public async Task Publish_ANewPackage_ReturnsCreated()
+    public async Task Publish_ReturnsAcceptedWithAPendingJobNamingTheRepository()
     {
         // Arrange
-        var repository = await GivenRepositoryAsync("publish-created");
+        var repository = await GivenRepositoryAsync("publish-accepted");
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
-        var package = await response.Content.ReadFromJsonAsync<Package>();
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
+        var job = await ReadJobAsync(response);
 
         // Assert
         Assert.Multiple(() =>
         {
-            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
-            Assert.That(package, Is.Not.Null);
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Accepted));
+            Assert.That(job.State, Is.EqualTo(JobState.Pending));
+            Assert.That(job.AffectedEntities, Is.EqualTo(new[]
+            {
+                new AffectedEntity { Type = JobEntityType.Repository, Id = repository.Id },
+            }));
+            Assert.That(response.Headers.Location, Is.Not.Null);
+            Assert.That(PathOf(response.Headers.Location!), Is.EqualTo($"/api/v1/Jobs/{job.Id}"),
+                "The Location is the job's own route.");
+        });
+
+        // Not left running into the next test.
+        await WaitForJobAsync(_client, job.Id);
+    }
+
+    [Test]
+    public async Task Publish_TheAcceptedJobIsTheOneItsLocationShows()
+    {
+        // Arrange
+        var repository = await GivenRepositoryAsync("publish-location");
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
+        var accepted = await ReadJobAsync(response);
+
+        // Act
+        var shown = await _client.GetFromJsonAsync<Job>(response.Headers.Location, JsonOptions);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(shown!.Id, Is.EqualTo(accepted.Id));
+            Assert.That(shown.CreatedAt, Is.EqualTo(accepted.CreatedAt).Within(TimeSpan.FromMilliseconds(1)));
+        });
+        await WaitForJobAsync(_client, accepted.Id);
+    }
+
+    [Test]
+    public async Task Publish_TheJobCompletesNamingTheRepositoryAndThePublishedPackage()
+    {
+        // Arrange
+        var repository = await GivenRepositoryAsync("publish-completes");
+
+        // Act
+        var job = await PublishAndWaitAsync(_client, repository.Id, _packageBytes);
+
+        // Assert
+        Assert.That(job.State, Is.EqualTo(JobState.Completed), job.Error);
+        var packageId = job.AffectedEntities.Single(e => e.Type == JobEntityType.Package).Id;
+        var package = await _client.GetFromJsonAsync<Package>($"/api/v1/packages/{packageId}", JsonOptions);
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.AffectedEntities.Select(e => e.Type),
+                Is.EquivalentTo(new[] { JobEntityType.Repository, JobEntityType.Package }));
+            Assert.That(job.AffectedEntities.Single(e => e.Type == JobEntityType.Repository).Id,
+                Is.EqualTo(repository.Id));
             Assert.That(package!.Name, Is.EqualTo(PackageFixtures.MinimalPackageName));
             Assert.That(package.Version, Is.EqualTo(PackageFixtures.MinimalPackageVersion));
             Assert.That(package.Architecture, Is.EqualTo(PackageFixtures.MinimalPackageArchitecture));
@@ -75,18 +135,18 @@ public class PackagePublishingTests
     }
 
     [Test]
-    public async Task Publish_ANewPackage_ReturnsALocationHeaderNamingIt()
+    public async Task Publish_TheCompletedJobLeavesNoUploadBehind()
     {
         // Arrange
-        var repository = await GivenRepositoryAsync("publish-location");
+        var repository = await GivenRepositoryAsync("publish-upload-deleted");
+        var uploadsBefore = await ListUploadsAsync();
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
+        await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
-        Assert.That(response.Headers.Location, Is.Not.Null);
-        Assert.That(response.Headers.Location!.ToString(),
-            Is.EqualTo($"/api/v1/repositories/{repository.Id}/packages/{PackageFixtures.MinimalPackageName}"));
+        Assert.That(await ListUploadsAsync(), Is.EquivalentTo(uploadsBefore),
+            "The Worker deletes the upload once it has published it.");
     }
 
     [Test]
@@ -98,7 +158,7 @@ public class PackagePublishingTests
         var repository = await GivenRepositoryAsync("publish-metadata");
 
         // Act
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
         Assert.Multiple(() =>
@@ -132,7 +192,7 @@ public class PackagePublishingTests
         var repository = await GivenRepositoryAsync("publish-checksums");
 
         // Act
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
         var databaseEntry = await ReadRepositoryDatabaseAsync(repository.Id);
 
         // Assert
@@ -146,7 +206,7 @@ public class PackagePublishingTests
             // There is deliberately no %MD5SUM% assertion: pacman 7's repo-add records only
             // %SHA256SUM%, so the database has nothing to compare against, and the API does not
             // publish the stored MD5. The MD5 of the uploaded bytes is asserted against the row
-            // itself in PackageServicePublishTests.
+            // itself in PackagePublisherPublishTests.
         });
     }
 
@@ -157,7 +217,7 @@ public class PackagePublishingTests
         var repository = await GivenRepositoryAsync("publish-repo-add");
 
         // Act
-        await PublishAsync(_client, repository.Id, _packageBytes);
+        await PublishPackageAsync(_client, repository.Id, _packageBytes);
         var databaseEntry = await ReadRepositoryDatabaseAsync(repository.Id);
 
         // Assert
@@ -169,26 +229,21 @@ public class PackagePublishingTests
     }
 
     [Test]
-    public async Task Publish_ANewerVersion_ReturnsOkAndKeepsTheIdentity()
+    public async Task Publish_ANewerVersion_ReplacesThePackageAndKeepsTheIdentity()
     {
         // A repository holds exactly one version of a package, so replacing one is the normal path.
         // Arrange
         var repository = await GivenRepositoryAsync("publish-replace");
-        var first = await PublishAndReadAsync(_client, repository.Id);
+        var first = await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _upgradeBytes);
-        var second = await response.Content.ReadFromJsonAsync<Package>();
+        var second = await PublishPackageAsync(_client, repository.Id, _upgradeBytes);
 
         // Assert
         Assert.Multiple(() =>
         {
-            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), "A replacement is a 200, not a 201.");
-            Assert.That(second!.Id, Is.EqualTo(first.Id));
+            Assert.That(second.Id, Is.EqualTo(first.Id), "The completed job names the same package.");
             Assert.That(second.Version, Is.EqualTo(PackageFixtures.UpgradePackageVersion));
-
-            // Within a microsecond rather than exactly: the 201 reported the timestamp the row was
-            // built with, and the 200 reports it as Postgres stores it.
             Assert.That(second.CreatedAt, Is.EqualTo(first.CreatedAt).Within(TimeSpan.FromMicroseconds(1)));
             Assert.That(second.UpdatedAt, Is.GreaterThan(first.CreatedAt));
         });
@@ -201,10 +256,10 @@ public class PackagePublishingTests
         // entry goes when the row does.
         // Arrange
         var repository = await GivenRepositoryAsync("publish-replace-database");
-        await PublishAndReadAsync(_client, repository.Id);
+        await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Act
-        await PublishAsync(_client, repository.Id, _upgradeBytes);
+        await PublishPackageAsync(_client, repository.Id, _upgradeBytes);
 
         // Assert
         var databaseEntry = await ReadRepositoryDatabaseAsync(repository.Id);
@@ -221,38 +276,71 @@ public class PackagePublishingTests
     #region Rejected uploads
 
     [Test]
-    public async Task Publish_AFileThatIsNotAPackage_ReturnsBadRequest()
+    public async Task Publish_AFileThatIsNotAPackage_ReturnsBadRequest_BeforeAJobExists()
     {
         // Arrange
         var repository = await GivenRepositoryAsync("publish-not-a-package");
+        var uploadsBefore = await ListUploadsAsync();
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, "this is not a package"u8.ToArray());
+        var response = await PostPackageAsync(_client, repository.Id, "this is not a package"u8.ToArray());
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+        await AssertNothingScheduledAsync(_client, repository.Id, uploadsBefore);
     }
 
     [Test]
-    public async Task Publish_TheVersionAlreadyPublished_ReturnsConflict()
+    public async Task Publish_APackageForAnArchitectureTheRepositoryDoesNotServe_ReturnsBadRequest_BeforeAJobExists()
+    {
+        // The wire model only lets a repository support x86_64 today, so the repository is moved to
+        // another architecture in the database.
+        // Arrange
+        var repository = await GivenRepositoryAsync("publish-wrong-architecture");
+        await using (var db = _fixture.CreateDbContext())
+        {
+            var stored = await db.PacmanRepositories.SingleAsync(r => r.Id == repository.Id);
+            stored.SupportedArchitectures = ["aarch64"];
+            await db.SaveChangesAsync();
+        }
+
+        var uploadsBefore = await ListUploadsAsync();
+
+        // Act
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
+
+        // Assert
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest),
+            await response.Content.ReadAsStringAsync());
+        await AssertNothingScheduledAsync(_client, repository.Id, uploadsBefore);
+    }
+
+    [Test]
+    public async Task Publish_TheVersionAlreadyPublished_ReturnsConflict_BeforeAJobExists()
     {
         // Pacman rolls forward and never back, and the bytes of a published version are bytes a
         // client may already have cached against the checksum it synced, so the second push of a
         // version is refused rather than overwriting it.
         // Arrange
         var repository = await GivenRepositoryAsync("publish-same-version");
-        await PublishAndReadAsync(_client, repository.Id);
+        await PublishPackageAsync(_client, repository.Id, _packageBytes);
+        var jobsBefore = await JobsNamingAsync(_client, repository.Id);
+        var uploadsBefore = await ListUploadsAsync();
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
         var stored = await _client.GetFromJsonAsync<Package>(
-            $"/api/v1/repositories/{repository.Id}/packages/{PackageFixtures.MinimalPackageName}");
+            $"/api/v1/repositories/{repository.Id}/packages/{PackageFixtures.MinimalPackageName}", JsonOptions);
+        var jobsAfter = await JobsNamingAsync(_client, repository.Id);
+        var uploadsAfter = await ListUploadsAsync();
 
         Assert.Multiple(() =>
         {
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(jobsAfter, Is.EquivalentTo(jobsBefore), "No job is created for the refused upload.");
+            Assert.That(uploadsAfter, Is.EquivalentTo(uploadsBefore), "Nor is its upload kept.");
             Assert.That(stored!.Version, Is.EqualTo(PackageFixtures.MinimalPackageVersion),
                 "The published package is left exactly as it was.");
             Assert.That(stored.Sha256Sum, Is.EqualTo(_expectedSha256));
@@ -264,10 +352,10 @@ public class PackagePublishingTests
     {
         // Arrange
         var repository = await GivenRepositoryAsync("publish-older-version");
-        await PublishAsync(_client, repository.Id, _upgradeBytes);
+        await PublishPackageAsync(_client, repository.Id, _upgradeBytes);
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
@@ -281,6 +369,7 @@ public class PackagePublishingTests
         // Arrange
         var repository = await GivenRepositoryAsync("publish-too-large");
         var oversized = new byte[EndToEndTestFixture.MaxUploadBytes + 1];
+        var uploadsBefore = await ListUploadsAsync();
 
         // Its own client, because refusing the body without draining it costs the connection, and a
         // pooled one would take the next test's request down with it.
@@ -288,10 +377,11 @@ public class PackagePublishingTests
         client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
 
         // Act
-        var response = await PublishAsync(client, repository.Id, oversized);
+        var response = await PostPackageAsync(client, repository.Id, oversized);
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.RequestEntityTooLarge));
+        await AssertNothingScheduledAsync(_client, repository.Id, uploadsBefore);
     }
 
     #endregion
@@ -299,58 +389,69 @@ public class PackagePublishingTests
     #region Authorization
 
     [Test]
-    public async Task Publish_WithoutAuthentication_ReturnsUnauthorized()
+    public async Task Publish_WithoutAuthentication_ReturnsUnauthorized_AndLeavesNoUploadOrJob()
     {
         // Arrange
         var repository = await GivenRepositoryAsync("publish-anonymous", isPublic: true);
         using var anonymous = new HttpClient { BaseAddress = new Uri(_fixture.BaseUrl) };
+        var uploadsBefore = await ListUploadsAsync();
 
         // Act
-        var response = await PublishAsync(anonymous, repository.Id, _packageBytes);
+        var response = await PostPackageAsync(anonymous, repository.Id, _packageBytes);
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+        await AssertNothingScheduledAsync(_client, repository.Id, uploadsBefore);
     }
 
     [Test]
-    public async Task Publish_ToSomebodyElsesPublicRepository_ReturnsForbidden()
+    public async Task Publish_ToSomebodyElsesPublicRepository_ReturnsForbidden_AndLeavesNoUploadOrJob()
     {
         // The repository is public, so its existence is already known and refusing the publish
         // leaks nothing.
         // Arrange
         var repository = await GivenRepositoryAsync("publish-theirs-public", isPublic: true,
             client: _otherUsersClient);
+        var uploadsBefore = await ListUploadsAsync();
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+        await AssertNothingScheduledAsync(_client, repository.Id, uploadsBefore);
     }
 
     [Test]
-    public async Task Publish_ToSomebodyElsesPrivateRepository_ReturnsNotFound()
+    public async Task Publish_ToSomebodyElsesPrivateRepository_ReturnsNotFound_AndLeavesNoUploadOrJob()
     {
         // A private repository has to stay indistinguishable from one that is not there.
         // Arrange
         var repository = await GivenRepositoryAsync("publish-theirs-private", isPublic: false,
             client: _otherUsersClient);
+        var uploadsBefore = await ListUploadsAsync();
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
+        var response = await PostPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        await AssertNothingScheduledAsync(_client, repository.Id, uploadsBefore);
     }
 
     [Test]
-    public async Task Publish_ToARepositoryThatDoesNotExist_ReturnsNotFound()
+    public async Task Publish_ToARepositoryThatDoesNotExist_ReturnsNotFound_AndLeavesNoUploadOrJob()
     {
+        // Arrange
+        var repositoryId = Guid.NewGuid();
+        var uploadsBefore = await ListUploadsAsync();
+
         // Act
-        var response = await PublishAsync(_client, Guid.NewGuid(), _packageBytes);
+        var response = await PostPackageAsync(_client, repositoryId, _packageBytes);
 
         // Assert
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        await AssertNothingScheduledAsync(_client, repositoryId, uploadsBefore);
     }
 
     #endregion
@@ -362,7 +463,7 @@ public class PackagePublishingTests
     {
         // Arrange
         var repository = await GivenRepositoryAsync("delete-by-id");
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Act
         var response = await _client.DeleteAsync($"/api/v1/packages/{package.Id}");
@@ -387,7 +488,7 @@ public class PackagePublishingTests
         // the row does — and the file goes last, once nothing names it.
         // Arrange
         var repository = await GivenRepositoryAsync("delete-repo-remove");
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Act
         await _client.DeleteAsync($"/api/v1/packages/{package.Id}");
@@ -413,7 +514,7 @@ public class PackagePublishingTests
         // never seen a package id.
         // Arrange
         var repository = await GivenRepositoryAsync("delete-by-name");
-        await PublishAndReadAsync(_client, repository.Id);
+        await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Act
         var response = await _client.DeleteAsync(
@@ -435,7 +536,7 @@ public class PackagePublishingTests
     {
         // Arrange
         var repository = await GivenRepositoryAsync("delete-twice");
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
         await _client.DeleteAsync($"/api/v1/packages/{package.Id}");
 
         // Act
@@ -453,15 +554,20 @@ public class PackagePublishingTests
         // version can be published again afterwards.
         // Arrange
         var repository = await GivenRepositoryAsync("delete-then-republish");
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
         await _client.DeleteAsync($"/api/v1/packages/{package.Id}");
 
         // Act
-        var response = await PublishAsync(_client, repository.Id, _packageBytes);
+        var republished = await PublishPackageAsync(_client, repository.Id, _packageBytes);
 
         // Assert
-        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created),
-            "Nothing is left of the deleted package to make this a replacement.");
+        var read = await _client.GetAsync($"/api/v1/packages/{republished.Id}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(republished.Id, Is.Not.EqualTo(package.Id),
+                "Nothing is left of the deleted package to make this a replacement.");
+        });
     }
 
     [Test]
@@ -469,7 +575,7 @@ public class PackagePublishingTests
     {
         // Arrange
         var repository = await GivenRepositoryAsync("delete-anonymous", isPublic: true);
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
         using var anonymous = new HttpClient { BaseAddress = new Uri(_fixture.BaseUrl) };
 
         // Act
@@ -487,7 +593,7 @@ public class PackagePublishingTests
         // Arrange
         var repository = await GivenRepositoryAsync("delete-theirs-public", isPublic: true,
             client: _otherUsersClient);
-        var package = await PublishAndReadAsync(_otherUsersClient, repository.Id);
+        var package = await PublishPackageAsync(_otherUsersClient, repository.Id, _packageBytes);
 
         // Act
         var response = await _client.DeleteAsync($"/api/v1/packages/{package.Id}");
@@ -508,7 +614,7 @@ public class PackagePublishingTests
         // Arrange
         var repository = await GivenRepositoryAsync("delete-theirs-private", isPublic: false,
             client: _otherUsersClient);
-        var package = await PublishAndReadAsync(_otherUsersClient, repository.Id);
+        var package = await PublishPackageAsync(_otherUsersClient, repository.Id, _packageBytes);
 
         // Act
         var response = await _client.DeleteAsync($"/api/v1/packages/{package.Id}");
@@ -529,7 +635,7 @@ public class PackagePublishingTests
         // directory, so nothing it wrote is left behind.
         // Arrange
         var repository = await GivenRepositoryAsync("delete-whole-repository");
-        var package = await PublishAndReadAsync(_client, repository.Id);
+        var package = await PublishPackageAsync(_client, repository.Id, _packageBytes);
         var directory = $"/data/repositories/{repository.Id}";
         var databaseDirectory = $"{directory}/db/{PackageFixtures.MinimalPackageArchitecture}";
 
@@ -575,20 +681,51 @@ public class PackagePublishingTests
         return (await response.Content.ReadFromJsonAsync<Repository>())!;
     }
 
-    private static Task<HttpResponseMessage> PublishAsync(HttpClient client, Guid repositoryId, byte[] content)
+    /// <summary>
+    /// The path of a <c>Location</c>, whether the API wrote it absolute or relative.
+    /// </summary>
+    private static string PathOf(Uri location) => location.IsAbsoluteUri ? location.AbsolutePath : location.OriginalString;
+
+    /// <summary>
+    /// The files waiting in the upload directory the API and the Worker share.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> ListUploadsAsync()
     {
-        var body = new ByteArrayContent(content);
-        body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        return client.PostAsync($"/api/v1/repositories/{repositoryId}/packages", body);
+        var listing = await _fixture.ExecInApiContainerAsync(
+            "sh", "-c", "ls -A /data/tmp/package-uploads 2>/dev/null || true");
+        return listing.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
-    private async Task<Package> PublishAndReadAsync(HttpClient client, Guid repositoryId)
+    /// <summary>
+    /// The ids of the jobs <paramref name="client"/>'s user scheduled that name
+    /// <paramref name="repositoryId"/>.
+    /// </summary>
+    private static async Task<IReadOnlyList<Guid>> JobsNamingAsync(HttpClient client, Guid repositoryId)
     {
-        var response = await PublishAsync(client, repositoryId, _packageBytes);
-        Assert.That(response.IsSuccessStatusCode, Is.True,
-            $"Publishing failed: {await response.Content.ReadAsStringAsync()}");
+        var page = await client.GetFromJsonAsync<PaginatedResponse<Job, JobSortField>>(
+            "/api/v1/Jobs?pageSize=500", JsonOptions);
+        return page!.Results
+            .Where(j => j.AffectedEntities.Any(e => e.Type == JobEntityType.Repository && e.Id == repositoryId))
+            .Select(j => j.Id)
+            .ToList();
+    }
 
-        return (await response.Content.ReadFromJsonAsync<Package>())!;
+    /// <summary>
+    /// Asserts that a refused publish to <paramref name="repositoryId"/> created no job for
+    /// <paramref name="client"/>'s user, nor for the other user, and left no upload behind.
+    /// </summary>
+    private async Task AssertNothingScheduledAsync(HttpClient client, Guid repositoryId,
+        IReadOnlyList<string> uploadsBefore)
+    {
+        var jobs = await JobsNamingAsync(client, repositoryId);
+        var othersJobs = await JobsNamingAsync(_otherUsersClient, repositoryId);
+        var uploads = await ListUploadsAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(jobs, Is.Empty, "No job is created.");
+            Assert.That(othersJobs, Is.Empty, "Not for anybody.");
+            Assert.That(uploads, Is.EquivalentTo(uploadsBefore), "No upload is left behind.");
+        });
     }
 
     /// <summary>

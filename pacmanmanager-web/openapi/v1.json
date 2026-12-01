@@ -1120,8 +1120,8 @@
         "tags": [
           "Packages"
         ],
-        "summary": "Publish a package file into a repository, creating it or replacing the version already\nthere.",
-        "description": "\nThe request body is the raw package file, as `application/octet-stream`. There is\n            deliberately no `multipart/form-data` envelope: the name the file is stored under is\n            derived from the metadata libalpm reads out of it, so a form would carry nothing worth\n            trusting, and a raw body is markedly simpler to stream without buffering.\n\nPackage files run to hundreds of megabytes, so the request's own body limit is raised from\n            Kestrel's 30 MB default to the configured ceiling before the body is touched. Over that, the\n            upload is a `413`.",
+        "summary": "Publish a package file into a repository, creating it or replacing the version already\nthere. The upload is validated now and published by a job afterwards.",
+        "description": "\nThe request body is the raw package file, as `application/octet-stream`. There is\n            deliberately no `multipart/form-data` envelope: the name the file is stored under is\n            derived from the metadata libalpm reads out of it, so a form would carry nothing worth\n            trusting, and a raw body is markedly simpler to stream without buffering.\n\nThe caller's permission is checked before the body is read. The upload is then refused with a\n            `400` if it is not a package the repository can accept, or a `409` if a build it\n            would supersede is already at that version or newer, before any job exists. Otherwise the\n            job is `Pending` and names the repository; poll its `Location` until it is\n            `Completed`, when it also names the published package, or `Failed`, when its\n            `error` says why. The version check here can be overtaken by another publish, in which\n            case the job fails.\n\nPackage files run to hundreds of megabytes, so the request's own body limit is raised from\n            Kestrel's 30 MB default to the configured ceiling before the body is touched. Over that, the\n            upload is a `413`.",
         "parameters": [
           {
             "name": "repositoryId",
@@ -1135,42 +1135,22 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "OK",
+          "202": {
+            "description": "Accepted",
             "content": {
               "text/plain": {
                 "schema": {
-                  "$ref": "#/components/schemas/Package"
+                  "$ref": "#/components/schemas/Job"
                 }
               },
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Package"
+                  "$ref": "#/components/schemas/Job"
                 }
               },
               "text/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Package"
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "Created",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/Package"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Package"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Package"
+                  "$ref": "#/components/schemas/Job"
                 }
               }
             }

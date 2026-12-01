@@ -88,9 +88,14 @@ public class ScopedActorTests
         // Assert
         Assert.Multiple(() =>
         {
-            Assert.That(publish.StatusCode, Is.EqualTo(HttpStatusCode.Created), "publish");
+            Assert.That(publish.StatusCode, Is.EqualTo(HttpStatusCode.Accepted), "publish");
             Assert.That(create.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), "create repository");
         });
+
+        // The job runs as the scoped token's user, who reads it with a token of their own.
+        var job = await PackagePublishing.WaitForJobAsync(_fullClient,
+            (await PackagePublishing.ReadJobAsync(publish)).Id);
+        Assert.That(job.State, Is.EqualTo(JobState.Completed), job.Error);
     }
 
     [Test]
@@ -203,20 +208,11 @@ public class ScopedActorTests
         return (await response.Content.ReadFromJsonAsync<Repository>())!;
     }
 
-    private Task<HttpResponseMessage> PostPackageAsync(HttpClient client, Guid repositoryId)
-    {
-        var body = new ByteArrayContent(_packageBytes);
-        body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        return client.PostAsync($"/api/v1/repositories/{repositoryId}/packages", body);
-    }
+    private Task<HttpResponseMessage> PostPackageAsync(HttpClient client, Guid repositoryId) =>
+        PackagePublishing.PostPackageAsync(client, repositoryId, _packageBytes);
 
-    private async Task<Package> PublishAsync(HttpClient client, Guid repositoryId)
-    {
-        var response = await PostPackageAsync(client, repositoryId);
-        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created),
-            $"Publishing failed: {await response.Content.ReadAsStringAsync()}");
-        return (await response.Content.ReadFromJsonAsync<Package>())!;
-    }
+    private Task<Package> PublishAsync(HttpClient client, Guid repositoryId) =>
+        PackagePublishing.PublishPackageAsync(client, repositoryId, _packageBytes);
 
     private static async Task<IReadOnlyList<Guid>> ListAsync(HttpClient client, string nameContains)
     {
