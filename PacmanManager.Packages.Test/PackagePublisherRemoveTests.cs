@@ -518,6 +518,8 @@ public class PackagePublisherRemoveTests
 
         public bool DirectoryExists(string path) => inner.DirectoryExists(path);
 
+        public IEnumerable<string> EnumerateFiles(string path) => inner.EnumerateFiles(path);
+
         public void Delete(string path)
         {
             if (FailDeleteOf is not null && string.Equals(path, FailDeleteOf, StringComparison.Ordinal))

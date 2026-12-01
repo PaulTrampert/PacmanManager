@@ -24,6 +24,14 @@ public interface IFileSystem
     bool DirectoryExists(string path);
 
     /// <summary>
+    /// The files directly inside a directory, not those in its subdirectories.
+    /// </summary>
+    /// <param name="path">The directory to list.</param>
+    /// <returns>The full path of each file.</returns>
+    /// <exception cref="DirectoryNotFoundException">The directory does not exist.</exception>
+    IEnumerable<string> EnumerateFiles(string path);
+
+    /// <summary>
     /// Deletes the specified file.
     /// </summary>
     /// <param name="path">The path to the file to be deleted.</param>

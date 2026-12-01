@@ -461,6 +461,8 @@ public class PublishPackageJobHandlerTests
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
 
         public void DeleteDirectory(string path) => inner.DeleteDirectory(path);
+
+        public IEnumerable<string> EnumerateFiles(string path) => inner.EnumerateFiles(path);
     }
 
     #endregion

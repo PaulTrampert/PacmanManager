@@ -38,6 +38,18 @@ public interface IPackagePathResolver
     string GetPackageFilePath(Guid repositoryId, string fileName);
 
     /// <summary>
+    /// The directory an uploaded package file waits in until the Worker publishes it:
+    /// <c>{DATA_DIR}/tmp/package-uploads</c>.
+    /// </summary>
+    /// <remarks>
+    /// RepoHost writes uploads here and the Worker's upload cleanup sweeps it, so both take the path
+    /// from this one place. Nothing but uploads may be kept in it: the sweep deletes any file in it
+    /// that is old enough and not the upload of a live publish job.
+    /// </remarks>
+    /// <returns>An absolute path, which is not guaranteed to exist yet.</returns>
+    string GetUploadDirectory();
+
+    /// <summary>
     /// Classifies an uploaded package file by its leading bytes.
     /// </summary>
     /// <param name="packageContent">The package file's contents. Must be readable and seekable; the position is restored before returning.</param>

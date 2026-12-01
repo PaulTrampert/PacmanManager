@@ -2,10 +2,12 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using PacmanManager.Commands;
 using PacmanManager.Entities;
 using PacmanManager.Packages;
 using PacmanManager.Worker.Jobs;
+using PacmanManager.Worker.Uploads;
 using Wolverine;
 using Wolverine.Tracking;
 
@@ -42,6 +44,13 @@ public class WorkerHostTests
 
     private async Task<IHost> StartWorkerAsync(IDictionary<string, string?> settings)
     {
+        var host = BuildWorker(settings);
+        await host.StartAsync();
+        return host;
+    }
+
+    private IHost BuildWorker(IDictionary<string, string?> settings)
+    {
         // The host creates libalpm's directories under DATA_DIR as it starts.
         settings.TryAdd(WorkerHost.DataDirKey, _dataDir);
         var builder = CreateBuilder(settings).ConfigureWorker();
@@ -49,9 +58,7 @@ public class WorkerHostTests
         // configured as in production, but nothing connects to them.
         builder.Services.DisableAllExternalWolverineTransports();
         builder.Services.DisableAllWolverineMessagePersistence();
-        var host = builder.Build();
-        await host.StartAsync();
-        return host;
+        return builder.Build();
     }
 
     private static IEnumerable<Uri> ListenerUris(IHost host) =>
@@ -168,5 +175,62 @@ public class WorkerHostTests
 
         var ex = Assert.Throws<MissingConfigurationException>(() => builder.ConfigureWorker());
         Assert.That(ex.Key, Is.EqualTo("ConnectionStrings:rabbitmq"));
+    }
+
+    [Test]
+    public async Task ConfigureWorker_SchedulesTheUploadCleanup()
+    {
+        using var host = await StartWorkerAsync(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:pacmanmanager"] = Database,
+            ["ConnectionStrings:rabbitmq"] = RabbitMq,
+        });
+
+        using (var scope = host.Services.CreateScope())
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(scope.ServiceProvider.GetRequiredService<IUploadCleanup>(), Is.InstanceOf<UploadCleanup>());
+                Assert.That(host.Services.GetServices<IHostedService>(), Has.Some.InstanceOf<UploadCleanupService>());
+                Assert.That(host.Services.GetRequiredService<IUploadCleanupLock>(), Is.InstanceOf<PostgresUploadCleanupLock>());
+            });
+        }
+
+        await host.StopAsync();
+    }
+
+    [Test]
+    public async Task ConfigureWorker_BindsTheUploadCleanupSettings()
+    {
+        using var host = await StartWorkerAsync(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:pacmanmanager"] = Database,
+            ["ConnectionStrings:rabbitmq"] = RabbitMq,
+            ["UploadCleanup:Interval"] = "00:15:00",
+            ["UploadCleanup:MinimumAge"] = "02:00:00",
+        });
+
+        var config = host.Services.GetRequiredService<IOptions<UploadCleanupConfig>>().Value;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(config.Interval, Is.EqualTo(TimeSpan.FromMinutes(15)));
+            Assert.That(config.MinimumAge, Is.EqualTo(TimeSpan.FromHours(2)));
+        });
+        await host.StopAsync();
+    }
+
+    [TestCase("UploadCleanup:Interval", "00:00:00")]
+    [TestCase("UploadCleanup:MinimumAge", "-00:01:00")]
+    public async Task ConfigureWorker_WithInvalidUploadCleanupSettings_FailsToStart(string key, string value)
+    {
+        using var host = BuildWorker(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:pacmanmanager"] = Database,
+            ["ConnectionStrings:rabbitmq"] = RabbitMq,
+            [key] = value,
+        });
+
+        await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
     }
 }

@@ -2,13 +2,16 @@ using JasperFx;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using PacmanManager.CliTools;
 using PacmanManager.Entities;
 using PacmanManager.Packages;
 using PacmanManager.Packages.Infrastructure;
 using PacmanManager.Packages.LibAlpm;
 using PacmanManager.Worker.Jobs;
+using PacmanManager.Worker.Uploads;
 using Serilog;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
@@ -31,7 +34,8 @@ public static class WorkerHost
 
     /// <summary>
     /// Adds the Worker's logging, its database, publishing packages and its messaging, with the jobs'
-    /// error policies, to <paramref name="builder"/>.
+    /// error policies, and its
+    /// scheduled upload cleanup to <paramref name="builder"/>.
     /// </summary>
     /// <remarks>
     /// <see cref="PacmanManagerDbContext"/> is enlisted in Wolverine's EF Core integration, with
@@ -44,6 +48,10 @@ public static class WorkerHost
     /// <returns>The same builder.</returns>
     /// <exception cref="MissingConfigurationException">
     /// <c>ConnectionStrings:pacmanmanager</c> or <c>ConnectionStrings:rabbitmq</c> is not configured.
+    /// </exception>
+    /// <exception cref="OptionsValidationException">
+    /// When the host starts, if <see cref="UploadCleanupConfig"/> has an interval that is not positive or
+    /// a minimum age that is negative.
     /// </exception>
     public static HostApplicationBuilder ConfigureWorker(this HostApplicationBuilder builder)
     {
@@ -85,7 +93,32 @@ public static class WorkerHost
             opts.AddJobErrorPolicies();
         });
 
+        builder.AddUploadCleanup(database);
+
         return builder;
+    }
+
+    /// <summary>
+    /// Registers the sweep that deletes abandoned uploads, and what it needs from
+    /// <c>PacmanManager.Packages</c> to find them.
+    /// </summary>
+    /// <param name="builder">The host being built.</param>
+    /// <param name="database">The connection string of the database the replicas' sweep lock is taken in.</param>
+    private static void AddUploadCleanup(this HostApplicationBuilder builder, string database)
+    {
+        builder.Services.TryAddSingleton<IFileSystem, PhysicalFileSystem>();
+        builder.Services.TryAddSingleton<IPackagePathResolver, PackagePathResolver>();
+        builder.Services.TryAddSingleton(TimeProvider.System);
+
+        builder.Services.AddOptions<UploadCleanupConfig>()
+            .Bind(builder.Configuration.GetSection(UploadCleanupConfig.Section))
+            .Validate(c => c.Interval > TimeSpan.Zero, $"{UploadCleanupConfig.Section}:Interval must be positive.")
+            .Validate(c => c.MinimumAge >= TimeSpan.Zero, $"{UploadCleanupConfig.Section}:MinimumAge must not be negative.")
+            .ValidateOnStart();
+
+        builder.Services.AddSingleton<IUploadCleanupLock>(_ => new PostgresUploadCleanupLock(database));
+        builder.Services.AddScoped<IUploadCleanup, UploadCleanup>();
+        builder.Services.AddHostedService<UploadCleanupService>();
     }
 
     private static string RequireConnectionString(IConfiguration configuration, string name)
