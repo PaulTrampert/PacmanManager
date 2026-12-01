@@ -136,6 +136,22 @@ public class WorkerHostTests
     }
 
     [Test]
+    public async Task ConfigureWorker_BuildsTheHandlerForPublishPackageCommand()
+    {
+        // Wolverine generates and compiles a handler's code when its first message arrives, and
+        // refuses one whose dependencies it can only locate at run time, so build it here rather than
+        // finding out from a stuck job.
+        using var host = await StartWorkerAsync(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:pacmanmanager"] = Database,
+            ["ConnectionStrings:rabbitmq"] = RabbitMq,
+        });
+
+        Assert.That(host.GetRuntime().Handlers.HandlerFor<PublishPackageCommand>(), Is.Not.Null);
+        await host.StopAsync();
+    }
+
+    [Test]
     public async Task ConfigureWorker_RegistersThePackagePublisher_AndCreatesLibalpmsDirectoriesUnderDataDir()
     {
         using var host = await StartWorkerAsync(new Dictionary<string, string?>
