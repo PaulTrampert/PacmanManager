@@ -1,5 +1,6 @@
 using JasperFx;
 using Microsoft.EntityFrameworkCore;
+using PacmanManager.Commands;
 using PacmanManager.Entities;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
@@ -42,12 +43,14 @@ public static class MessagingServiceCollectionExtensions
 
     /// <summary>
     /// Registers <see cref="PacmanManagerDbContext"/>, enlisted in Wolverine's EF Core outbox, and
-    /// Wolverine itself, connected to RabbitMQ with every sending endpoint durable.
+    /// Wolverine itself, connected to RabbitMQ with every sending endpoint durable, and routing the
+    /// commands the Worker runs to the queue <see cref="MessagingConfig.WorkerQueueName"/> names.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configuration">
     /// The configuration holding the <see cref="ConnectionStringIds.Database"/> and
-    /// <see cref="ConnectionStringIds.RabbitMq"/> connection strings.
+    /// <see cref="ConnectionStringIds.RabbitMq"/> connection strings, and optionally the
+    /// <see cref="MessagingConfig.Section"/> section.
     /// </param>
     /// <param name="configure">
     /// Further Wolverine configuration, applied last, such as the routes messages are published to.
@@ -59,6 +62,8 @@ public static class MessagingServiceCollectionExtensions
     {
         var databaseConnectionString = RequireConnectionString(configuration, ConnectionStringIds.Database);
         var rabbitMqUri = new Uri(RequireConnectionString(configuration, ConnectionStringIds.RabbitMq));
+        var messaging = configuration.GetSection(MessagingConfig.Section).Get<MessagingConfig>()
+                        ?? new MessagingConfig();
 
         services.AddDbContextWithWolverineIntegration<PacmanManagerDbContext>(
             opts => opts.UseNpgsql(databaseConnectionString), WolverineSchema);
@@ -75,6 +80,8 @@ public static class MessagingServiceCollectionExtensions
 
             opts.UseRabbitMq(rabbitMqUri).AutoProvision();
             opts.Policies.UseDurableOutboxOnAllSendingEndpoints();
+
+            opts.PublishMessage<PublishPackageCommand>().ToRabbitQueue(messaging.WorkerQueueName);
 
             configure?.Invoke(opts);
         });

@@ -119,45 +119,36 @@ public interface IPackageService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Publishes a package file into a repository, creating the package or replacing the version
-    /// already there.
+    /// Validates a package file for a repository and schedules a job that publishes it, creating the
+    /// package or replacing the version already there.
     /// </summary>
     /// <param name="repositoryId">The repository to publish into.</param>
     /// <param name="packageContent">
-    /// The package file's bytes. Read once, streamed straight to disk and never buffered, since a
-    /// package file can run to hundreds of megabytes. It is not read at all unless the actor is
-    /// entitled to publish.
+    /// The package file's bytes. Read once, streamed straight to the upload directory and never
+    /// buffered, since a package file can run to hundreds of megabytes. It is not read at all unless
+    /// the actor is entitled to publish.
     /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>
-    /// The stored package and whether it was new, or <c>null</c> when the repository does not exist
-    /// or the actor is not entitled to know that it does.
+    /// The <c>Pending</c> job that publishes the package, naming the repository as an affected
+    /// entity, or <c>null</c> when the repository does not exist or the actor is not entitled to know
+    /// that it does.
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Every value stored is metadata libalpm read out of the uploaded file, or a checksum computed
-    /// over its bytes. Nothing the caller asserts about the package is recorded, and the name it is
-    /// stored under on disk is derived rather than accepted.
+    /// The upload is checked here by the rules publishing applies, so the common mistakes are refused
+    /// before a job exists: a file libalpm cannot read, one whose metadata or compression cannot name
+    /// a stored file, an architecture the repository does not serve, and a version that is not newer
+    /// than every stored build it would supersede. The version check is made without the repository's
+    /// lock, so it may let through a version another publish overtakes, which the job then fails; it
+    /// never refuses a version that is valid when it is made.
     /// </para>
     /// <para>
-    /// The upsert key is <c>(repositoryId, name, architecture)</c>: a repository holds exactly one
-    /// version of a package per architecture, so replacing one is the normal path. A replacement
-    /// keeps the package's id and creation time and reassigns its publisher to whoever pushed it.
-    /// An <c>any</c> build and an architecture specific build of the same name replace each other:
-    /// publishing an <c>any</c> build removes every architecture specific build of that name, and
-    /// publishing an architecture specific build removes the <c>any</c> build, from every database it
-    /// was listed in. Each replaced build must be older than the one published.
-    /// </para>
-    /// <para>
-    /// The package file is stored once and added to every database it belongs in: its own
-    /// architecture's for a specific build, and every supported architecture's for an <c>any</c>
-    /// build.
-    /// </para>
-    /// <para>
-    /// A replacement has to move the package forward. Pacman only rolls forward, and the bytes of
-    /// a version already published are bytes a client may have cached and checksummed, so an
-    /// upload is accepted only when it is newer than what is stored — by pacman's own version
-    /// ordering. A rebuild of a version already there is refused rather than overwritten.
+    /// The job is recorded against the actor's user, and it and the <c>PublishPackageCommand</c> it
+    /// holds are committed together. The Worker then publishes the upload as described by
+    /// <c>IPackagePublisher</c>: every value stored is metadata libalpm read out of the file, or a
+    /// checksum computed over its bytes, and the upsert key is <c>(repositoryId, name,
+    /// architecture)</c>. Once the job completes, it names the published package.
     /// </para>
     /// </remarks>
     /// <exception cref="NoCurrentUserException">There is no identity to publish as.</exception>
@@ -165,17 +156,15 @@ public interface IPackageService
     /// The actor may see the repository but may not publish to it.
     /// </exception>
     /// <exception cref="InvalidPackageException">
-    /// The uploaded file is not a package this repository can accept — an unrecognised compression
-    /// format, metadata that cannot name a file, or an architecture the repository does not serve.
+    /// The uploaded file is not a package this repository can accept — unreadable, an unrecognised
+    /// compression format, metadata that cannot name a file, or an architecture the repository does
+    /// not serve.
     /// </exception>
     /// <exception cref="PackageNotNewerException">
-    /// The repository already holds this package, for this architecture or a build this one would
-    /// replace, at that version or a newer one.
+    /// The repository already holds a build this one would supersede, at that version or a newer
+    /// one.
     /// </exception>
-    /// <exception cref="CliToolFailedException">
-    /// <c>repo-add</c> could not write the repository's database, so nothing was published.
-    /// </exception>
-    Task<PublishPackageResult?> PublishPackageAsync(
+    Task<Job?> PublishPackageAsync(
         Guid repositoryId,
         Stream packageContent,
         CancellationToken cancellationToken = default);
