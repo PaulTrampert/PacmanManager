@@ -82,4 +82,33 @@ internal class JobService(
             Sort = sortOptions.Resolve()
         };
     }
+
+    /// <inheritdoc />
+    public async Task<bool> DeleteJobAsync(Guid jobId, CancellationToken ct = default)
+    {
+        var actor = await actorAccessor.GetActorAsync(ct);
+
+        // Tracked, with its affected entities, so that removing it removes them too under any provider.
+        var job = await dbContext.Jobs
+            .Include(j => j.AffectedEntities)
+            .SingleOrDefaultAsync(j => j.Id == jobId, ct);
+
+        switch (accessPolicy.CheckDelete(job, actor))
+        {
+            case RepositoryAccess.Allowed:
+                break;
+            case RepositoryAccess.Unauthenticated:
+                throw new NoCurrentUserException();
+            case RepositoryAccess.Forbidden:
+                throw new JobNotFinishedException(job!.Id, job.State);
+            default:
+                return false;
+        }
+
+        // A final job never changes state again, so the Worker cannot move it between the check
+        // and the delete.
+        dbContext.Jobs.Remove(job!);
+        await dbContext.SaveChangesAsync(ct);
+        return true;
+    }
 }

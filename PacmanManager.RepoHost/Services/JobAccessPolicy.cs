@@ -6,7 +6,8 @@ using PacmanManager.Packages.Authorization;
 namespace PacmanManager.RepoHost.Services;
 
 /// <summary>
-/// The single definition of who may see a <see cref="Job"/>, one at a time or as a listing.
+/// The single definition of who may see a <see cref="Job"/>, one at a time or as a listing, and who
+/// may delete one.
 /// </summary>
 /// <remarks>
 /// <para>The rules are:</para>
@@ -14,6 +15,7 @@ namespace PacmanManager.RepoHost.Services;
 ///   <item><description>A system actor may see every job.</description></item>
 ///   <item><description>An actor with no user is <see cref="RepositoryAccess.Unauthenticated"/>, whether or not the job exists.</description></item>
 ///   <item><description>A job is visible to the user who scheduled it. To everyone else it does not exist.</description></item>
+///   <item><description>A job may be deleted by whoever may see it, but only once it is final: <see cref="JobState.Completed"/> or <see cref="JobState.Failed"/>.</description></item>
 /// </list>
 /// <para>
 /// A job the actor may not see is <see cref="RepositoryAccess.NotFound"/>, never
@@ -63,6 +65,32 @@ internal sealed class JobAccessPolicy
     }
 
     /// <summary>
+    /// Decides whether <paramref name="actor"/> may delete <paramref name="job"/>.
+    /// </summary>
+    /// <param name="job">
+    /// The job being deleted, or <c>null</c> when no job has the requested id, which gets the verdict
+    /// <see cref="CheckRead"/> gives it.
+    /// </param>
+    /// <param name="actor">The actor attempting the delete.</param>
+    /// <returns>
+    /// The verdict of <see cref="CheckRead"/> for a job the actor may not see.
+    /// <see cref="RepositoryAccess.Forbidden"/> for a job the actor may see that is still
+    /// <see cref="JobState.Pending"/> or <see cref="JobState.Running"/>: it is still the record the
+    /// Worker updates and the upload cleanup relies on, so only a final job may go.
+    /// <see cref="RepositoryAccess.Allowed"/> otherwise.
+    /// </returns>
+    public RepositoryAccess CheckDelete(Job? job, Actor actor)
+    {
+        var read = CheckRead(job, actor);
+        if (read != RepositoryAccess.Allowed)
+        {
+            return read;
+        }
+
+        return IsFinal(job!) ? RepositoryAccess.Allowed : RepositoryAccess.Forbidden;
+    }
+
+    /// <summary>
     /// Decides whether <paramref name="actor"/> may list jobs at all.
     /// </summary>
     /// <param name="actor">The actor attempting the listing.</param>
@@ -101,4 +129,9 @@ internal sealed class JobAccessPolicy
         var userId = user.Id;
         return j => j.UserId == userId;
     }
+
+    /// <summary>
+    /// Whether <paramref name="job"/> is in a state it never leaves.
+    /// </summary>
+    private static bool IsFinal(Job job) => job.State is JobState.Completed or JobState.Failed;
 }

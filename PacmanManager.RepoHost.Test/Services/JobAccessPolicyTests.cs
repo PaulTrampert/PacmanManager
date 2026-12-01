@@ -92,6 +92,74 @@ public class JobAccessPolicyTests
         Assert.That(_subject.CheckRead(null, Actor.System), Is.EqualTo(RepositoryAccess.NotFound));
     }
 
+    [TestCase(JobState.Completed)]
+    [TestCase(JobState.Failed)]
+    public void CheckDelete_TheUserWhoScheduledTheJob_OfAFinalJob_IsAllowed(JobState state)
+    {
+        var verdict = _subject.CheckDelete(JobFor(_scheduler.Id, state), Actor.For(_scheduler, ActorScope.Unrestricted));
+
+        Assert.That(verdict, Is.EqualTo(RepositoryAccess.Allowed));
+    }
+
+    [TestCase(JobState.Pending)]
+    [TestCase(JobState.Running)]
+    public void CheckDelete_TheUserWhoScheduledTheJob_OfAnUnfinishedJob_IsForbidden(JobState state)
+    {
+        var verdict = _subject.CheckDelete(JobFor(_scheduler.Id, state), Actor.For(_scheduler, ActorScope.Unrestricted));
+
+        Assert.That(verdict, Is.EqualTo(RepositoryAccess.Forbidden));
+    }
+
+    [Test]
+    public void CheckDelete_TheUserWhoScheduledTheJob_IsAllowedWhateverTheScope()
+    {
+        var verdict = _subject.CheckDelete(JobFor(_scheduler.Id, JobState.Completed), Actor.For(_scheduler, ActorScope.Empty));
+
+        Assert.That(verdict, Is.EqualTo(RepositoryAccess.Allowed));
+    }
+
+    [TestCase(JobState.Pending)]
+    [TestCase(JobState.Completed)]
+    public void CheckDelete_AnotherUser_IsNotFoundWhateverTheState(JobState state)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(_subject.CheckDelete(JobFor(_scheduler.Id, state), Actor.For(_other, ActorScope.Unrestricted)), Is.EqualTo(RepositoryAccess.NotFound), "another user's job");
+            Assert.That(_subject.CheckDelete(JobFor(null, state), Actor.For(_other, ActorScope.Unrestricted)), Is.EqualTo(RepositoryAccess.NotFound), "the system's job");
+        });
+    }
+
+    [Test]
+    public void CheckDelete_AUser_OfNoSuchJob_IsNotFound()
+    {
+        var verdict = _subject.CheckDelete(null, Actor.For(_scheduler, ActorScope.Unrestricted));
+
+        Assert.That(verdict, Is.EqualTo(RepositoryAccess.NotFound));
+    }
+
+    [Test]
+    public void CheckDelete_Anonymous_IsUnauthenticated()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(_subject.CheckDelete(JobFor(_scheduler.Id, JobState.Completed), Actor.Anonymous), Is.EqualTo(RepositoryAccess.Unauthenticated), "a final job");
+            Assert.That(_subject.CheckDelete(JobFor(_scheduler.Id, JobState.Running), Actor.Anonymous), Is.EqualTo(RepositoryAccess.Unauthenticated), "an unfinished job");
+            Assert.That(_subject.CheckDelete(null, Actor.Anonymous), Is.EqualTo(RepositoryAccess.Unauthenticated), "no such job");
+        });
+    }
+
+    [Test]
+    public void CheckDelete_System_MayDeleteOnlyAFinalJob()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(_subject.CheckDelete(JobFor(_scheduler.Id, JobState.Failed), Actor.System), Is.EqualTo(RepositoryAccess.Allowed), "a user's final job");
+            Assert.That(_subject.CheckDelete(JobFor(null, JobState.Completed), Actor.SystemFor(_other)), Is.EqualTo(RepositoryAccess.Allowed), "the system's final job");
+            Assert.That(_subject.CheckDelete(JobFor(_scheduler.Id, JobState.Running), Actor.System), Is.EqualTo(RepositoryAccess.Forbidden), "an unfinished job");
+            Assert.That(_subject.CheckDelete(null, Actor.System), Is.EqualTo(RepositoryAccess.NotFound), "no such job");
+        });
+    }
+
     [Test]
     public void CheckList_AUser_IsAllowedWhateverTheScope()
     {
@@ -191,9 +259,10 @@ public class JobAccessPolicyTests
 
     private Func<Job, bool> Visible(Actor actor) => _subject.VisibleTo(actor).Compile();
 
-    private static Job JobFor(Guid? userId) => new()
+    private static Job JobFor(Guid? userId, JobState state = JobState.Pending) => new()
     {
         UserId = userId,
+        State = state,
         MessageType = "Test.Message",
         Message = "{}",
     };
