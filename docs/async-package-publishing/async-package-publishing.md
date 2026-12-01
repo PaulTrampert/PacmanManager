@@ -358,9 +358,19 @@ It finds the live uploads by loading the `Pending` and `Running` jobs whose `Mes
 A file that fails to delete is logged and does not stop the run. A directory that does not exist yet
 is an empty run, not an error.
 
+Every Worker replica schedules the cleanup, but only one sweeps at a time:
+
+* Each run first tries a **Postgres advisory lock**, `pg_try_advisory_lock(key1, key2)`, without
+  waiting. `key1` is a fixed constant of its own, declared once, naming upload cleanup, apart from the
+  repository database locks' `key1`; `key2` is `0`, since there is one upload directory.
+* A replica that finds the lock held skips that run and tries again at its next tick.
+* The lock is session-level, on a dedicated, unpooled connection held for the whole run, as the
+  [repository lock](#repository-lock)'s is; a replica that dies releases it.
+
 **Why:**
 
 * [Why cleanup is a scheduled sweep in the Worker](#why-cleanup-is-a-scheduled-sweep-in-the-worker)
+* [Why one replica sweeps at a time](#why-one-replica-sweeps-at-a-time)
 * [Why uploads go under `tmp/package-uploads`](#why-uploads-go-under-tmppackage-uploads)
 
 ---
@@ -631,13 +641,16 @@ The sweep [Upload cleanup](#upload-cleanup) specifies. Whichever of this and #38
 declares the upload directory in `PacmanManager.Packages`; the other uses it.
 
 *Acceptance:* unit tests show a file with a live job is kept, a file younger than the minimum age is
-kept, and an old file with only a finished job, or with none, is deleted.
+kept, and an old file with only a finished job, or with none, is deleted; tests against Postgres show
+a second replica's lock attempt fails while the first holds it, and a replica that finds it held
+skips its sweep.
 
 *Depends on:* #365, #367, #369, #424.
 
 **Why:**
 
 * [Why cleanup is a scheduled sweep in the Worker](#why-cleanup-is-a-scheduled-sweep-in-the-worker)
+* [Why one replica sweeps at a time](#why-one-replica-sweeps-at-a-time)
 * [Why uploads go under `tmp/package-uploads`](#why-uploads-go-under-tmppackage-uploads)
 
 ### 17. Give the Worker `PacmanManagerDbContext` and the Postgres connection (#424) — `PATCH`
@@ -868,6 +881,22 @@ supplies the work and that Wolverine discovers like any other handler:
   return the entities it affected — would have to pass through Wolverine's return-value handling,
   and the tracking would be configuration applied by a policy rather than a type the handler is
   visibly built on.
+
+### Why one replica sweeps at a time
+
+The plan left the sweep unguarded, which is safe with one Worker but not what the
+[goal](#goals) of replica sets asks for. Added during #387, with the project owner's sign-off.
+
+Overlapping sweeps would not delete anything a single sweep would keep, since each checks age and
+live jobs against the database itself. They would repeat the query and the directory scan once per
+replica, race each other to the same files, and log the losers' missing files as failed deletes.
+
+* **A Postgres advisory lock, tried without waiting,** reuses what the
+  [repository lock](#why-a-postgres-advisory-lock) already established, and a replica that misses it
+  has nothing to wait for: the holder is doing the same work.
+* **A recurring Wolverine message** handled by one node was rejected: Wolverine schedules a message
+  once, so the handler would have to reschedule itself, and a lost message would end cleanup.
+* **Leader election** was rejected as more machinery than one try-lock.
 
 ### Why uploads go under `tmp/package-uploads`
 
