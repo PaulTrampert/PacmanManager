@@ -136,6 +136,7 @@ public class WorkerHostTests
             {
                 Assert.That(scope.ServiceProvider.GetRequiredService<IUploadCleanup>(), Is.InstanceOf<UploadCleanup>());
                 Assert.That(host.Services.GetServices<IHostedService>(), Has.Some.InstanceOf<UploadCleanupService>());
+                Assert.That(host.Services.GetRequiredService<IUploadCleanupLock>(), Is.InstanceOf<PostgresUploadCleanupLock>());
             });
         }
 

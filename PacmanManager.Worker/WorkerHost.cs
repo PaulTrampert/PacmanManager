@@ -76,7 +76,7 @@ public static class WorkerHost
             opts.AddJobErrorPolicies();
         });
 
-        builder.AddUploadCleanup();
+        builder.AddUploadCleanup(database);
 
         return builder;
     }
@@ -85,7 +85,9 @@ public static class WorkerHost
     /// Registers the sweep that deletes abandoned uploads, and what it needs from
     /// <c>PacmanManager.Packages</c> to find them.
     /// </summary>
-    private static void AddUploadCleanup(this HostApplicationBuilder builder)
+    /// <param name="builder">The host being built.</param>
+    /// <param name="database">The connection string of the database the replicas' sweep lock is taken in.</param>
+    private static void AddUploadCleanup(this HostApplicationBuilder builder, string database)
     {
         builder.Services.Configure<PacmanConfigSettings>(options => options.DataDir = EnvironmentVariables.DataDir);
         builder.Services.TryAddSingleton<IFileSystem, PhysicalFileSystem>();
@@ -98,6 +100,7 @@ public static class WorkerHost
             .Validate(c => c.MinimumAge >= TimeSpan.Zero, $"{UploadCleanupConfig.Section}:MinimumAge must not be negative.")
             .ValidateOnStart();
 
+        builder.Services.AddSingleton<IUploadCleanupLock>(_ => new PostgresUploadCleanupLock(database));
         builder.Services.AddScoped<IUploadCleanup, UploadCleanup>();
         builder.Services.AddHostedService<UploadCleanupService>();
     }
