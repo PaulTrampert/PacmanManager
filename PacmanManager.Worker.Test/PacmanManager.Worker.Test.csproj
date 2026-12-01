@@ -27,6 +27,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <ProjectReference Include="..\PacmanManager.TestUtils\PacmanManager.TestUtils.csproj" />
       <ProjectReference Include="..\PacmanManager.Worker\PacmanManager.Worker.csproj" />
     </ItemGroup>
 

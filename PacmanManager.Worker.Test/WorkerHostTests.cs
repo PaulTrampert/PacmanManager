@@ -3,7 +3,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using PacmanManager.Commands;
 using PacmanManager.Entities;
+using PacmanManager.Packages;
+using PacmanManager.Worker.Jobs;
 using PacmanManager.Worker.Uploads;
 using Wolverine;
 using Wolverine.Tracking;
@@ -15,6 +18,23 @@ public class WorkerHostTests
     private const string RabbitMq = "amqp://pacmanmanager.worker:password@rabbitmq:5672";
     private const string Database = "Server=postgres;Database=pacmanmanager;User Id=pacmanmanager;Password=password;";
 
+    private string _dataDir = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _dataDir = Path.Combine(Path.GetTempPath(), $"pacmanmanager-worker-host-{Guid.NewGuid():N}");
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_dataDir))
+        {
+            Directory.Delete(_dataDir, recursive: true);
+        }
+    }
+
     private static HostApplicationBuilder CreateBuilder(IDictionary<string, string?> settings)
     {
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
@@ -22,15 +42,17 @@ public class WorkerHostTests
         return builder;
     }
 
-    private static async Task<IHost> StartWorkerAsync(IDictionary<string, string?> settings)
+    private async Task<IHost> StartWorkerAsync(IDictionary<string, string?> settings)
     {
         var host = BuildWorker(settings);
         await host.StartAsync();
         return host;
     }
 
-    private static IHost BuildWorker(IDictionary<string, string?> settings)
+    private IHost BuildWorker(IDictionary<string, string?> settings)
     {
+        // The host creates libalpm's directories under DATA_DIR as it starts.
+        settings.TryAdd(WorkerHost.DataDirKey, _dataDir);
         var builder = CreateBuilder(settings).ConfigureWorker();
         // Neither the broker nor Postgres is running here: the endpoints and message storage are
         // configured as in production, but nothing connects to them.
@@ -94,6 +116,40 @@ public class WorkerHostTests
             });
         }
 
+        await host.StopAsync();
+    }
+
+    [Test]
+    public async Task ConfigureWorker_HandlesPublishPackageCommand_WithPublishPackageJobHandler()
+    {
+        using var host = await StartWorkerAsync(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:pacmanmanager"] = Database,
+            ["ConnectionStrings:rabbitmq"] = RabbitMq,
+        });
+
+        var chain = host.GetRuntime().Handlers.ChainFor<PublishPackageCommand>();
+
+        Assert.That(chain, Is.Not.Null);
+        Assert.That(chain!.Handlers.Select(h => h.HandlerType), Does.Contain(typeof(PublishPackageJobHandler)));
+        await host.StopAsync();
+    }
+
+    [Test]
+    public async Task ConfigureWorker_RegistersThePackagePublisher_AndCreatesLibalpmsDirectoriesUnderDataDir()
+    {
+        using var host = await StartWorkerAsync(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:pacmanmanager"] = Database,
+            ["ConnectionStrings:rabbitmq"] = RabbitMq,
+        });
+
+        using (var scope = host.Services.CreateScope())
+        {
+            Assert.That(scope.ServiceProvider.GetRequiredService<IPackagePublisher>(), Is.Not.Null);
+        }
+
+        Assert.That(Directory.Exists(Path.Combine(_dataDir, "libalpm", "local")), Is.True);
         await host.StopAsync();
     }
 

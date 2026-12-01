@@ -1,6 +1,6 @@
-using PacmanManager.RepoHost.Infrastructure;
+using PacmanManager.Packages.Infrastructure;
 
-namespace PacmanManager.RepoHost.Test.Infrastructure;
+namespace PacmanManager.Packages.Test.Infrastructure;
 
 /// <summary>
 /// Tests for the key <see cref="PostgresRepositoryDatabaseLock"/> derives from a repository's id.

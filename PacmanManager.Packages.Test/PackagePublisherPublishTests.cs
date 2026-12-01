@@ -213,13 +213,124 @@ public class PackagePublisherPublishTests
     }
 
     [Test]
-    public async Task PublishAsync_MovesTheUploadIntoTheRepository()
+    public async Task PublishAsync_CopiesTheUploadIntoTheRepository_LeavingItInPlace()
     {
         // Act
-        await PublishAsync();
+        var result = await PublishAsync();
 
         // Assert
-        Assert.That(File.Exists(_lastUploadPath), Is.False, "The upload is moved, not copied.");
+        var storedPath = _pathResolver.GetPackageFilePath(_repository.Id, result.Package.FileName);
+        Assert.Multiple(() =>
+        {
+            Assert.That(File.Exists(_lastUploadPath), Is.True, "The upload is copied, not moved.");
+            Assert.That(File.ReadAllBytes(storedPath), Is.EqualTo(_fixtureBytes));
+        });
+    }
+
+    [Test]
+    public async Task PublishAsync_RepoAddFailure_LeavesTheUploadInPlace()
+    {
+        // Arrange
+        GivenRepoAddFails(stdErr: "==> ERROR: could not read the package");
+
+        // Act & Assert
+        await Assert.ThrowsAsync<CliToolFailedException>(async () => await PublishAsync());
+        Assert.That(File.Exists(_lastUploadPath), Is.True, "A retry starts again from the same file.");
+    }
+
+    #endregion
+
+    #region Publishing by id
+
+    [Test]
+    public async Task PublishAsyncById_PublishesTheUpload_MeasuringItItself()
+    {
+        // Arrange
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act
+        var result = await _publisher.PublishAsync(_repository.Id, _publishingUser, uploadPath);
+
+        // Assert
+        var stored = await _dbContext.PacmanPackages.SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Created, Is.True);
+            Assert.That(stored.Id, Is.EqualTo(result.Package.Id));
+            Assert.That(stored.Sha256Sum, Is.EqualTo(_fixtureSha256));
+            Assert.That(stored.Md5Sum, Is.EqualTo(_fixtureMd5));
+            Assert.That(stored.CompressedSize, Is.EqualTo(_fixtureBytes.Length));
+            Assert.That(stored.PublisherId, Is.EqualTo(_publishingUser.Id));
+            Assert.That(File.Exists(uploadPath), Is.True, "The upload is copied, not moved.");
+        });
+        VerifyRepoAdd(_pathResolver.GetPackageFilePath(_repository.Id, stored.FileName), Times.Once());
+    }
+
+    [Test]
+    public async Task PublishAsyncById_ForARepositoryThatDoesNotExist_ThrowsWithoutPublishing()
+    {
+        // Arrange
+        var uploadPath = GivenUpload(_fixtureBytes);
+        var missing = Guid.NewGuid();
+
+        // Act & Assert
+        var thrown = await Assert.ThrowsAsync<RepositoryNotFoundException>(
+            async () => await _publisher.PublishAsync(missing, _publishingUser, uploadPath));
+        Assert.That(thrown!.RepositoryId, Is.EqualTo(missing));
+        Assert.That(_dbContext.PacmanPackages.Any(), Is.False);
+        VerifyNoDatabaseToolRan();
+    }
+
+    [Test]
+    public async Task PublishAsyncById_ForAnUploadThatDoesNotExist_ThrowsWithoutPublishing()
+    {
+        // Arrange
+        var uploadPath = Path.Combine(_dataDir, "tmp", "missing.upload");
+
+        // Act & Assert
+        var thrown = await Assert.ThrowsAsync<PackageUploadNotFoundException>(
+            async () => await _publisher.PublishAsync(_repository.Id, _publishingUser, uploadPath));
+        Assert.That(thrown!.Path, Is.EqualTo(uploadPath));
+        Assert.That(_dbContext.PacmanPackages.Any(), Is.False);
+        VerifyNoDatabaseToolRan();
+    }
+
+    [Test]
+    public async Task PublishAsyncById_ChecksTheVersionAsPublishingDoes()
+    {
+        // Arrange
+        await PublishAsync();
+        _cliRunner.Invocations.Clear();
+        var uploadPath = GivenUpload(_fixtureBytes);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<PackageNotNewerException>(
+            async () => await _publisher.PublishAsync(_repository.Id, _publishingUser, uploadPath));
+        VerifyNoDatabaseToolRan();
+    }
+
+    [Test]
+    public async Task PublishAsyncById_TakesTheRepositorysLock()
+    {
+        // Arrange
+        var databaseLock = new Mock<IRepositoryDatabaseLock>();
+        databaseLock
+            .Setup(l => l.AcquireAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Mock.Of<IDisposable>());
+        var publisher = new PackagePublisher(
+            _dbContext,
+            _cliRunner.Object,
+            new PhysicalFileSystem(),
+            _pathResolver,
+            databaseLock.Object,
+            new PackageFileReader(new Lazy<ILibAlpm>(() => _libAlpm.Object)),
+            new TestOutputLogger<PackagePublisher>());
+        var missing = Guid.NewGuid();
+
+        // Act & Assert: even a repository that turns out not to exist is looked for under its lock.
+        await Assert.ThrowsAsync<RepositoryNotFoundException>(
+            async () => await publisher.PublishAsync(missing, _publishingUser, GivenUpload(_fixtureBytes)));
+        databaseLock.Verify(l => l.AcquireAsync(missing, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     #endregion
@@ -838,10 +949,7 @@ public class PackagePublisherPublishTests
         var bytes = content ?? _fixtureBytes;
         var repository = await _dbContext.PacmanRepositories.SingleAsync(r => r.Id == repositoryId, CancellationToken.None);
 
-        var tmpDir = Path.Combine(_dataDir, "tmp");
-        Directory.CreateDirectory(tmpDir);
-        _lastUploadPath = Path.Combine(tmpDir, $"{Guid.NewGuid():N}.upload");
-        await File.WriteAllBytesAsync(_lastUploadPath, bytes, CancellationToken.None);
+        _lastUploadPath = GivenUpload(bytes);
 
         var upload = new PackageUpload(
             _lastUploadPath,
@@ -849,6 +957,19 @@ public class PackagePublisherPublishTests
             Convert.ToHexStringLower(MD5.HashData(bytes)),
             bytes.Length);
         return await _publisher.PublishAsync(repository, _publishingUser, upload, cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="bytes"/> to a new upload in the temporary directory.
+    /// </summary>
+    /// <returns>The upload's path.</returns>
+    private string GivenUpload(byte[] bytes)
+    {
+        var tmpDir = Path.Combine(_dataDir, "tmp");
+        Directory.CreateDirectory(tmpDir);
+        var path = Path.Combine(tmpDir, $"{Guid.NewGuid():N}.upload");
+        File.WriteAllBytes(path, bytes);
+        return path;
     }
 
     private PacmanRepository GivenRepository(

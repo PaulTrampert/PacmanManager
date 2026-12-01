@@ -72,6 +72,14 @@ public interface IFileSystem
     void Move(string sourcePath, string destinationPath, bool overwrite = false);
 
     /// <summary>
+    /// Copies a file to a new location, leaving the original where it is.
+    /// </summary>
+    /// <param name="sourcePath">The file to copy.</param>
+    /// <param name="destinationPath">The path to copy it to.</param>
+    /// <param name="overwrite">Whether an existing file at <paramref name="destinationPath"/> may be replaced.</param>
+    void Copy(string sourcePath, string destinationPath, bool overwrite = false);
+
+    /// <summary>
     /// Creates a directory and any missing parents. Succeeds when the directory already exists.
     /// </summary>
     /// <param name="path">The directory to create.</param>

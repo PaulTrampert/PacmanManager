@@ -539,6 +539,9 @@ public class PackagePublisherRemoveTests
         public void Move(string sourcePath, string destinationPath, bool overwrite = false) =>
             inner.Move(sourcePath, destinationPath, overwrite);
 
+        public void Copy(string sourcePath, string destinationPath, bool overwrite = false) =>
+            inner.Copy(sourcePath, destinationPath, overwrite);
+
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
 
         public void DeleteDirectory(string path) => inner.DeleteDirectory(path);

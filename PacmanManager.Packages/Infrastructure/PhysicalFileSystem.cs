@@ -41,6 +41,10 @@ public class PhysicalFileSystem : IFileSystem
         File.Move(sourcePath, destinationPath, overwrite);
 
     /// <inheritdoc/>
+    public void Copy(string sourcePath, string destinationPath, bool overwrite = false) =>
+        File.Copy(sourcePath, destinationPath, overwrite);
+
+    /// <inheritdoc/>
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
     /// <inheritdoc/>

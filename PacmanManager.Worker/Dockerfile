@@ -23,11 +23,10 @@ WORKDIR /src
 COPY ["LibAlpmSharp/LibAlpmSharp.csproj", "LibAlpmSharp/"]
 COPY ["PacmanManager.Authentication/PacmanManager.Authentication.csproj", "PacmanManager.Authentication/"]
 COPY ["PacmanManager.CliTools/PacmanManager.CliTools.csproj", "PacmanManager.CliTools/"]
-COPY ["PacmanManager.Commands/PacmanManager.Commands.csproj", "PacmanManager.Commands/"]
-COPY ["PacmanManager.Packages/PacmanManager.Packages.csproj", "PacmanManager.Packages/"]
 COPY ["PacmanManager.Worker/PacmanManager.Worker.csproj", "PacmanManager.Worker/"]
 COPY ["PacmanManager.Commands/PacmanManager.Commands.csproj", "PacmanManager.Commands/"]
 COPY ["PacmanManager.Entities/PacmanManager.Entities.csproj", "PacmanManager.Entities/"]
+COPY ["PacmanManager.Packages/PacmanManager.Packages.csproj", "PacmanManager.Packages/"]
 RUN dotnet restore "PacmanManager.Worker/PacmanManager.Worker.csproj"
 COPY . .
 WORKDIR "/src/PacmanManager.Worker"
