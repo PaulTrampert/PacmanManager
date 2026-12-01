@@ -237,7 +237,9 @@ job-tracking handler for the command, and is given the job's typed view:
 
 1. Runs as the job's user with unrestricted scope (`Actor.SystemFor(user)`), or as `Actor.System`
    when the job has no user, through a `FixedActorAccessor`. **Permissions are not checked again**:
-   they decided whether the job could be scheduled, and stop mattering once it was.
+   they decided whether the job could be scheduled, and stop mattering once it was. A job with no
+   user is rejected with `JobRejectedException`, since a package must record a publisher and
+   `Actor.System` has none.
 2. Takes the repository's lock, and under it rejects, by throwing `JobRejectedException` with the
    reason as its message:
    * a repository that no longer exists;
@@ -264,6 +266,7 @@ job-tracking handler for the command, and is given the job's typed view:
 * [Why the request authorizes before writing the upload](#why-the-request-authorizes-before-writing-the-upload)
 * [Why the request still validates](#why-the-request-still-validates)
 * [Why permissions are checked only when the job is scheduled](#why-permissions-are-checked-only-when-the-job-is-scheduled)
+* [Why a publish with no user is rejected](#why-a-publish-with-no-user-is-rejected)
 * [Why the Worker copies the upload rather than moving it](#why-the-worker-copies-the-upload-rather-than-moving-it)
 * [Why the job and the message commit together](#why-the-job-and-the-message-commit-together)
 * [Why the contract change stays in `v1`](#why-the-contract-change-stays-in-v1)
@@ -535,8 +538,8 @@ subclass inside Wolverine, found by ordinary handler discovery, to show the poli
 The Worker side of [Publishing](#in-the-worker), as `PublishPackageJobHandler`, the closed subclass
 of `JobTrackingHandler<PublishPackageCommand>`.
 
-*Acceptance:* tests show that a deleted repository, a missing upload, an unreadable upload, an
-unsupported architecture and a version no longer newer each throw `JobRejectedException` without
+*Acceptance:* tests show that a job with no user, a deleted repository, a missing upload, an
+unreadable upload, an unsupported architecture and a version no longer newer each throw `JobRejectedException` without
 publishing; that a failure after the copy leaves the upload in place and a retry then publishes it;
 and that a successful publish deletes the upload and reports the published package as an
 affected entity.
@@ -547,6 +550,7 @@ affected entity.
 
 * [Why deliberate rejections are never retried](#why-deliberate-rejections-are-never-retried)
 * [Why permissions are checked only when the job is scheduled](#why-permissions-are-checked-only-when-the-job-is-scheduled)
+* [Why a publish with no user is rejected](#why-a-publish-with-no-user-is-rejected)
 * [Why the Worker copies the upload rather than moving it](#why-the-worker-copies-the-upload-rather-than-moving-it)
 * [Why each command closes the generic handler with a subclass](#why-each-command-closes-the-generic-handler-with-a-subclass)
 
@@ -788,6 +792,21 @@ in the Worker would need the job to carry enough of the credential to rebuild th
 its scopes, whether it was a system actor, and whether the access token it came from still exists —
 and would still leave a window between the recheck and the publish. Running the job as its user
 with unrestricted scope keeps the user recorded as the publisher without any of that.
+
+### Why a publish with no user is rejected
+
+*Added during implementation (#366), with the project owner's sign-off.* The plan first ran a job
+with no user as `Actor.System`, but a package must record its publisher (`PacmanPackage.PublisherId`
+is required) and `Actor.System` has no user to record. No path produces such a job: an upload, and
+in future a package added from the AUR or a git URL, is scheduled through a credentialed API route,
+so it has a user, and a scheduled update of such a source runs as `Actor.SystemFor` the user who
+added it. Administrative and command line tooling goes through the API too, never around it, so it
+has a user as well. Rejecting the job, rather than choosing a stand-in publisher such as the
+repository's owner, keeps that assumption visible if a userless path ever appears.
+
+*Rejected:* attributing the package to the repository's owner, which would record someone who never
+asked for the publish; and making `PublisherId` nullable, which loosens the model for a case nothing
+produces.
 
 ### Why the Worker copies the upload rather than moving it
 
