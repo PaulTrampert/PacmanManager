@@ -1,4 +1,4 @@
-﻿# The largest package file RepoHost accepts, and the largest request body the web host proxies to it.
+# The largest package file RepoHost accepts, and the largest request body the web host proxies to it.
 # The publish route's body is the raw package file, so one value puts the limit in the same place on
 # both hops: an upload the web host forwards is never refused by RepoHost for its size.
 x-max-upload-bytes: &max-upload-bytes "1073741824"
@@ -133,7 +133,7 @@ services:
       retries: 12
 
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_USER: pacmanmanager
       POSTGRES_PASSWORD: password
