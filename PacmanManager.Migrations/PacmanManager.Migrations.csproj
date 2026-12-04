@@ -19,7 +19,7 @@
       <!-- Npgsql.EntityFrameworkCore.PostgreSQL 11 targets net11.0 only, so the provider stays on 10.x
            while the driver is pinned to the same version in every project that reaches Postgres. -->
       <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
-      <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" />
+      <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" />
     </ItemGroup>
 
     <ItemGroup>
