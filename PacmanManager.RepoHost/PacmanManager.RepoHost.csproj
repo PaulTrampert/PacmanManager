@@ -14,7 +14,7 @@
 
     <ItemGroup>
         <PackageReference Include="Asp.Versioning.Mvc.ApiExplorer" Version="10.2.1" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
         <!-- Not used directly. Wolverine's runtime compiler and EF Core's design-time tools, which
              WolverineFx.EntityFrameworkCore brings in, ask for Roslyn 5.0.0 exactly, while
              PTrampert.SimplePatch needs its 5.9.0 compiler. These lift the rest of Roslyn to match,
@@ -22,6 +22,7 @@
         <PackageReference Include="Microsoft.CodeAnalysis" Version="5.12.0" />
         <PackageReference Include="Microsoft.CodeAnalysis.Scripting" Version="5.12.0" />
         <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.12.0" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
         <PackageReference Include="Npgsql" Version="11.0.0" />
         <!-- Npgsql.EntityFrameworkCore.PostgreSQL 11 targets net11.0 only, so the provider stays on 10.x
              while the driver is pinned to the same version in every project that reaches Postgres. -->
@@ -29,15 +30,15 @@
         <PackageReference Include="PTrampert.QueryObjects" Version="1.8.0" />
         <PackageReference Include="PTrampert.SimplePatch" Version="2.0.4" />
         <PackageReference Include="PTrampert.SimplePatch.Swashbuckle" Version="2.0.4" />
-        <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" />
-        <PackageReference Include="Serilog.Formatting.Compact" Version="3.0.0" />
-        <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+        <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" />
+        <PackageReference Include="Serilog.Formatting.Compact" Version="3.1.0" />
+        <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
         <PackageReference Include="Swashbuckle.AspNetCore" Version="11.0.1" />
-        <PackageReference Include="WolverineFx.EntityFrameworkCore" Version="6.67.0" />
-        <PackageReference Include="WolverineFx.Postgresql" Version="6.67.0" />
-        <PackageReference Include="WolverineFx.RabbitMQ" Version="6.67.0" />
+        <PackageReference Include="WolverineFx.EntityFrameworkCore" Version="6.68.1" />
+        <PackageReference Include="WolverineFx.Postgresql" Version="6.68.1" />
+        <PackageReference Include="WolverineFx.RabbitMQ" Version="6.68.1" />
         <!-- Wolverine compiles its generated message-handling code at runtime, and the compiler is a package of its own. -->
-        <PackageReference Include="WolverineFx.RuntimeCompilation" Version="6.67.0" />
+        <PackageReference Include="WolverineFx.RuntimeCompilation" Version="6.68.1" />
     </ItemGroup>
 
     <ItemGroup>

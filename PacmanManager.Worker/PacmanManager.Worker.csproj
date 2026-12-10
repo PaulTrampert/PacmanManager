@@ -14,20 +14,21 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
         <PackageReference Include="Npgsql" Version="11.0.0" />
         <!-- Npgsql.EntityFrameworkCore.PostgreSQL 11 targets net11.0 only, so the provider stays on 10.x
              while the driver is pinned to the same version in every project that reaches Postgres. -->
         <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
-        <PackageReference Include="Serilog.Extensions.Hosting" Version="11.0.0" />
-        <PackageReference Include="Serilog.Formatting.Compact" Version="3.0.0" />
-        <PackageReference Include="Serilog.Settings.Configuration" Version="11.0.0" />
-        <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
-        <PackageReference Include="WolverineFx.EntityFrameworkCore" Version="6.67.0" />
-        <PackageReference Include="WolverineFx.Postgresql" Version="6.67.0" />
-        <PackageReference Include="WolverineFx.RabbitMQ" Version="6.67.0" />
+        <PackageReference Include="Serilog.Extensions.Hosting" Version="11.0.1" />
+        <PackageReference Include="Serilog.Formatting.Compact" Version="3.1.0" />
+        <PackageReference Include="Serilog.Settings.Configuration" Version="11.0.1" />
+        <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
+        <PackageReference Include="WolverineFx.EntityFrameworkCore" Version="6.68.1" />
+        <PackageReference Include="WolverineFx.Postgresql" Version="6.68.1" />
+        <PackageReference Include="WolverineFx.RabbitMQ" Version="6.68.1" />
         <!-- Wolverine compiles its handler code at runtime, and the compiler is a package of its own. -->
-        <PackageReference Include="WolverineFx.RuntimeCompilation" Version="6.67.0" />
+        <PackageReference Include="WolverineFx.RuntimeCompilation" Version="6.68.1" />
     </ItemGroup>
 
     <ItemGroup>
